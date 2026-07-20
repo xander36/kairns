@@ -1,0 +1,3674 @@
+// ═══════════════════════════════════════════════════════════════
+//  Shared utilities
+// ═══════════════════════════════════════════════════════════════
+
+// Explore-view markup appears later in the document (after this <script> block),
+// so DOM lookups for its elements must wait until parsing completes.
+function _onExploreDomReady(fn) {
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn);
+  else fn();
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  Wizard state
+// ═══════════════════════════════════════════════════════════════
+
+const wizardState = {
+  expName: null, meaPath: null, spatialPath: null, brwPath: null, brwList: [], meaList: [], cloupePath: null,
+  meaFlipX: false, meaFlipY: false, spatialFlipX: false, spatialFlipY: false,
+  alignMethod: 'snug',  // only method exposed in the UI; backend still supports 'gpa'
+
+  // Two-capture (cloupe × cloupe) support — populated when an experiment has
+  // more than one .cloupe file. See toggleCaptureBPanel() / confirmCloupeAlign().
+  cloupeList: [],           // every .cloupe path found for the current experiment
+  includeCaptureB: false,   // Step 1 "+ Add extra spatial slice" toggle — symmetric with meaPath
+  captureBFlipX: false, captureBFlipY: false,  // Capture B's own reflections, passed to the cross-capture pipeline
+  cloupePathA: null,        // primary capture — set once cross-align is confirmed (or "use one only")
+  cloupePathB: null,        // secondary capture — set only when cross-aligned
+  crossCloupeMode: null,    // null (n/a or undecided) | 'merged' | 'single'
+  cloupeAlignFit: null,     // last footprint-alignment fit score (0..1), for display
+};
+
+function _imgUrl(path, flipX, flipY) {
+  return '/img?path=' + encodeURIComponent(path) + '&flip_x=' + (flipX ? '1' : '0') + '&flip_y=' + (flipY ? '1' : '0');
+}
+
+function _applyFlipPreview(imgEl, fx, fy) {
+  imgEl.style.transform = `scaleX(${fx ? -1 : 1}) scaleY(${fy ? -1 : 1})`;
+}
+
+
+// ═══════════════════════════════════════════════════════════════
+//  Alignment animation — repeating turn / shrink / slide of MEA onto Spatial
+// ═══════════════════════════════════════════════════════════════
+
+const PIPE_ANIM_CYCLE_MS = 3200;
+
+// The idle oscillation (final result) renders into the Step 2 snug card's
+// own canvas, which always reflects the snug search result regardless of
+// which method is selected — see _expAnim below for the explorer's own,
+// independent instance, which reflects whatever method is currently active.
+function _animCanvasIds() {
+  return ['pipe-anim-canvas-snug'];
+}
+function _animStatsIds() {
+  return ['pipe-anim-stats-snug'];
+}
+
+// Generic "domain turns/shrinks/slides onto a fixed target" idle oscillation —
+// shared by the MEA↔Spatial pipeline (Step 2) and the two-capture footprint
+// alignment (Step 1.5b): same easing and geometry, only the canvas id(s) and
+// which two photos get animated differ. `canvasIds` may be an array or a
+// function returning one (the pipe case renders into two canvases at once,
+// per _animCanvasIds() above; the cloupe-align case always has just one).
+function _makeAlignAnim(canvasIds) {
+  let frame = null, start = null, imgs = null, params = null;
+
+  function stop() {
+    if (frame) cancelAnimationFrame(frame);
+    frame = null; imgs = null; params = null;
+  }
+
+  function draw() {
+    if (!imgs || !params) return;
+    const { domain, target } = imgs;
+
+    // Smooth 0→1→0 oscillation: pauses near each end, eases through the
+    // middle. t=0/1 → domain and target sit side by side (the "before"
+    // state); t=0.5 → domain is rotated/scaled/slid fully onto target (the
+    // "aligned" state).
+    const phase = ((performance.now() - start) % PIPE_ANIM_CYCLE_MS) / PIPE_ANIM_CYCLE_MS;
+    const t = (1 - Math.cos(phase * 2 * Math.PI)) / 2;
+    const { anim_angle, scale_diff, scale_t1, canvas_tx, canvas_ty } = params;
+
+    const ids = typeof canvasIds === 'function' ? canvasIds() : canvasIds;
+    for (const id of ids) {
+      const c = document.getElementById(id);
+      if (!c) continue;
+      const ctx  = c.getContext('2d');
+      const size = c.width;
+      const cx = size / 2, cy = size / 2;
+      const sideShiftMax = size * 0.28;
+      const sideShift  = sideShiftMax * (1 - t);
+      const miniScale  = 0.5 + 0.5 * t;
+
+      ctx.clearRect(0, 0, size, size);
+
+      // Target: slides in from the right, shrunk, until it fills the canvas.
+      ctx.save();
+      ctx.translate(cx + sideShift, cy);
+      ctx.scale(miniScale, miniScale);
+      ctx.drawImage(target, -cx, -cy, size, size);
+      ctx.restore();
+
+      // Domain: starts shrunk on the left, then turns/shrinks/slides onto target.
+      ctx.save();
+      ctx.translate(cx - sideShift + canvas_tx * t, cy + canvas_ty * t);
+      ctx.rotate(anim_angle * t);
+      const s = (scale_diff + (scale_t1 - scale_diff) * t) * miniScale;
+      ctx.scale(s, s);
+      ctx.drawImage(domain, -cx, -cy, size, size);
+      ctx.restore();
+    }
+
+    frame = requestAnimationFrame(draw);
+  }
+
+  function play(domainSrc, targetSrc, anim) {
+    stop();
+    params = anim;
+    const domainImg = new Image(), targetImg = new Image();
+    let toLoad = 2;
+    const onLoad = () => {
+      if (--toLoad > 0) return;
+      imgs  = { domain: domainImg, target: targetImg };
+      start = performance.now();
+      frame = requestAnimationFrame(draw);
+    };
+    domainImg.onload = onLoad;
+    targetImg.onload = onLoad;
+    domainImg.src = domainSrc;
+    targetImg.src = targetSrc;
+  }
+
+  return { play, stop };
+}
+
+const _pipeAnim = _makeAlignAnim(_animCanvasIds);
+
+function stopPipeAnimation() { _pipeAnim.stop(); }
+function startPipeAnimation(meaPhotoSrc, spatialPhotoSrc, anim) { _pipeAnim.play(meaPhotoSrc, spatialPhotoSrc, anim); }
+
+// Separate instance for the explorer's own "MEA → Spatial Alignment" panel —
+// decoupled from _pipeAnim so it can show whichever method is currently
+// selected (snug or manual) independently of the snug card's own canvas,
+// which always shows snug's result. See _syncExploreAnimToMethod().
+const _expAnim = _makeAlignAnim(['exp-anim-canvas']);
+
+function stopExpAnimation() { _expAnim.stop(); }
+function startExpAnimation(meaPhotoSrc, spatialPhotoSrc, anim) { _expAnim.play(meaPhotoSrc, spatialPhotoSrc, anim); }
+
+function _fitColor(fit) {
+  return fit >= 0.80 ? '#4fca7a' : fit >= 0.60 ? '#f0c040' : '#e05050';
+}
+function _animStatsHtml(anim) {
+  const fitPct = (anim.fit * 100).toFixed(0);
+  const quality = anim.fit >= 0.80 ? 'good' : anim.fit >= 0.60 ? 'fair' : 'poor';
+  return `<span style="color:${_fitColor(anim.fit)}">Fit ${fitPct}% (${quality})</span>` +
+         `  ·  Rotation ${anim.rot_deg.toFixed(1)}°  ·  Scale ${anim.scale_raw.toFixed(2)}×`;
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  Manual alignment (Step 2, next to the Snug-Fit card) — click-drag to
+//  translate, sliders to rotate/scale the MEA layer directly onto the
+//  Spatial layer. Renders with the exact same canvas transform as the
+//  snug/gpa methods' settled frame (see _drawTraceFrame) — mea_photo/
+//  spatial_photo are the same RGBA canvases the pipeline stream already
+//  sent for the snug animation, framed identically (see get_animation_data
+//  in tissue_mask.py), so angle/scale_t1/canvas_tx/canvas_ty here are
+//  directly comparable to a "snug" anim dict, and /api/manual_alignment
+//  inverts them back into the (angle, scale, tx, ty) form
+//  align_electrodes_to_spatial expects — no separate math on the frontend.
+// ═══════════════════════════════════════════════════════════════
+
+const manualAlign = {
+  ready: false, meaPhotoSrc: null, spatialPhotoSrc: null, snugAnim: null,
+  meaImg: null, spatialImg: null,
+  angle: 0, scaleT1: 1, canvasTx: 0, canvasTy: 0,
+  lastManualAnim: null,  // anim dict for the last confirmed "Use this alignment" — see useManualAlign()
+};
+let manualDrag = null;  // { startX, startY, baseTx, baseTy } while dragging the canvas
+
+function initManualAlign(meaPhotoSrc, spatialPhotoSrc, snugAnim) {
+  manualAlign.meaPhotoSrc = meaPhotoSrc;
+  manualAlign.spatialPhotoSrc = spatialPhotoSrc;
+  manualAlign.snugAnim = snugAnim;
+  manualAlign.meaImg = null; manualAlign.spatialImg = null; manualAlign.ready = false;
+  manualAlign.lastManualAnim = null;  // fresh pipeline run — any earlier manual confirmation no longer applies
+  resetManualAlign();
+}
+
+function resetManualAlign() {
+  if (!manualAlign.snugAnim) return;
+  manualAlign.angle    = manualAlign.snugAnim.anim_angle;
+  manualAlign.scaleT1  = manualAlign.snugAnim.scale_t1;
+  manualAlign.canvasTx = manualAlign.snugAnim.canvas_tx;
+  manualAlign.canvasTy = manualAlign.snugAnim.canvas_ty;
+  const rot = document.getElementById('manual-align-rotate');
+  const scl = document.getElementById('manual-align-scale');
+  if (rot) rot.value = (manualAlign.angle * 180 / Math.PI).toFixed(1);
+  if (scl) scl.value = manualAlign.scaleT1.toFixed(2);
+  const status = document.getElementById('manual-align-status');
+  if (status) status.textContent = '';
+  _updateManualReadout();
+  _loadManualImagesAndDraw();
+}
+
+// The real Spatial/MEA scale ratio, matching what the server reports as
+// scale_raw (and what actually gets saved/used for electrode projection) —
+// scale_t1 is only a canvas-rendering multiplier, not that number. Derived
+// client-side from the fixed scale_t1<->scale_raw ratio already known from
+// the snug result, so the readout stays exact without a server round trip
+// on every slider tick.
+function _manualScaleRaw() {
+  if (!manualAlign.snugAnim || !manualAlign.snugAnim.scale_t1) return manualAlign.scaleT1;
+  const k = manualAlign.snugAnim.scale_raw / manualAlign.snugAnim.scale_t1;
+  return manualAlign.scaleT1 * k;
+}
+
+function _updateManualReadout() {
+  const rotEl = document.getElementById('manual-align-rotate-val');
+  const sclEl = document.getElementById('manual-align-scale-val');
+  if (rotEl) rotEl.textContent = (manualAlign.angle * 180 / Math.PI).toFixed(1) + '°';
+  if (sclEl) sclEl.textContent = _manualScaleRaw().toFixed(2) + '×';
+}
+
+function _loadManualImagesAndDraw() {
+  if (manualAlign.meaImg && manualAlign.spatialImg) { manualAlign.ready = true; _drawManualFrame(); return; }
+  const meaImg = new Image(), spImg = new Image();
+  let toLoad = 2;
+  const onLoad = () => {
+    if (--toLoad > 0) return;
+    manualAlign.meaImg = meaImg; manualAlign.spatialImg = spImg; manualAlign.ready = true;
+    _drawManualFrame();
+  };
+  meaImg.onload = onLoad; spImg.onload = onLoad;
+  meaImg.src = manualAlign.meaPhotoSrc;
+  spImg.src  = manualAlign.spatialPhotoSrc;
+}
+
+function _drawManualFrame() {
+  if (!manualAlign.ready) return;
+  const c = document.getElementById('pipe-manual-canvas');
+  if (!c) return;
+  const ctx = c.getContext('2d');
+  const size = c.width;
+  const cx = size / 2, cy = size / 2;
+  ctx.clearRect(0, 0, size, size);
+  ctx.drawImage(manualAlign.spatialImg, 0, 0, size, size);
+  ctx.save();
+  ctx.translate(cx + manualAlign.canvasTx, cy + manualAlign.canvasTy);
+  ctx.rotate(manualAlign.angle);
+  ctx.scale(manualAlign.scaleT1, manualAlign.scaleT1);
+  ctx.drawImage(manualAlign.meaImg, -cx, -cy, size, size);
+  ctx.restore();
+}
+
+function _manualCanvasPoint(evt) {
+  const cv = document.getElementById('pipe-manual-canvas');
+  const rect = cv.getBoundingClientRect();
+  return {
+    x: (evt.clientX - rect.left) / rect.width * cv.width,
+    y: (evt.clientY - rect.top) / rect.height * cv.height,
+  };
+}
+
+function _manualPointerDown(evt) {
+  if (!manualAlign.ready) return;
+  evt.preventDefault();
+  const p = _manualCanvasPoint(evt);
+  manualDrag = { startX: p.x, startY: p.y, baseTx: manualAlign.canvasTx, baseTy: manualAlign.canvasTy };
+  document.getElementById('pipe-manual-canvas').setPointerCapture(evt.pointerId);
+}
+
+function _manualPointerMove(evt) {
+  if (!manualDrag) return;
+  const p = _manualCanvasPoint(evt);
+  manualAlign.canvasTx = manualDrag.baseTx + (p.x - manualDrag.startX);
+  manualAlign.canvasTy = manualDrag.baseTy + (p.y - manualDrag.startY);
+  _drawManualFrame();
+}
+
+function _manualPointerUp() { manualDrag = null; }
+
+// Keeps the explorer's own "MEA → Spatial Alignment" panel (canvas +
+// stats text) in sync with wizardState.alignMethod — called whenever the
+// active method changes (useSnugAlign/useManualAlign) and once more on
+// Explore entry (startExploreStep) so it's correct regardless of when/in
+// what order those happened. No-op in ST-only mode (no MEA photos loaded).
+function _syncExploreAnimToMethod() {
+  if (!manualAlign.meaPhotoSrc || !manualAlign.spatialPhotoSrc) return;
+  const anim = (wizardState.alignMethod === 'manual' && manualAlign.lastManualAnim)
+    ? manualAlign.lastManualAnim
+    : manualAlign.snugAnim;
+  if (!anim) return;
+  startExpAnimation(manualAlign.meaPhotoSrc, manualAlign.spatialPhotoSrc, anim);
+  const statsEl = document.getElementById('exp-anim-stats');
+  if (statsEl) statsEl.innerHTML = _animStatsHtml(anim);
+}
+
+// Switching between cards is free/instant for "snug" (already cached from
+// the initial pipeline run) — only "manual" needs a round trip, since its
+// alignment doesn't exist until the user has actually dragged/confirmed one.
+function useSnugAlign() {
+  wizardState.alignMethod = 'snug';
+  document.getElementById('pipe-method-snug').classList.add('selected');
+  document.getElementById('pipe-method-manual').classList.remove('selected');
+  const status = document.getElementById('manual-align-status');
+  if (status) status.textContent = '';
+  _syncExploreAnimToMethod();
+}
+
+function useManualAlign() {
+  if (!manualAlign.ready || !wizardState.meaPath) return;
+  const status = document.getElementById('manual-align-status');
+  const btn = document.getElementById('manual-align-use-btn');
+  const continueBtn = document.getElementById('pipe-continue-btn');
+  status.textContent = 'Saving…';
+  btn.disabled = true;
+  if (continueBtn) continueBtn.disabled = true;  // don't let Continue fire on a stale alignMethod mid-save
+
+  fetch('/api/manual_alignment', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mea: wizardState.meaPath, spatial: wizardState.spatialPath,
+      mea_flip_x: wizardState.meaFlipX, mea_flip_y: wizardState.meaFlipY,
+      spatial_flip_x: wizardState.spatialFlipX, spatial_flip_y: wizardState.spatialFlipY,
+      angle: manualAlign.angle, scale_t1: manualAlign.scaleT1,
+      canvas_tx: manualAlign.canvasTx, canvas_ty: manualAlign.canvasTy,
+    }),
+  })
+    .then(r => r.json().then(data => ({ ok: r.ok, data })))
+    .then(({ ok, data }) => {
+      if (!ok) throw new Error(data.error || 'save failed');
+      wizardState.alignMethod = 'manual';
+      document.getElementById('pipe-method-snug').classList.remove('selected');
+      document.getElementById('pipe-method-manual').classList.add('selected');
+      status.textContent = `Using manual alignment — fit ${(data.fit * 100).toFixed(0)}%`;
+      manualAlign.lastManualAnim = {
+        anim_angle: manualAlign.angle, scale_diff: 1 / (data.scale_raw || 1), scale_t1: manualAlign.scaleT1,
+        canvas_tx: manualAlign.canvasTx, canvas_ty: manualAlign.canvasTy,
+        fit: data.fit, rot_deg: data.rot_deg, scale_raw: data.scale_raw,
+      };
+      _syncExploreAnimToMethod();
+    })
+    .catch(err => { status.textContent = 'Save failed: ' + err.message; })
+    .finally(() => { btn.disabled = false; if (continueBtn) continueBtn.disabled = false; });
+}
+
+(function _wireManualAlignEvents() {
+  document.addEventListener('DOMContentLoaded', () => {
+    const cv = document.getElementById('pipe-manual-canvas');
+    cv.addEventListener('pointerdown', _manualPointerDown);
+    cv.addEventListener('pointermove', _manualPointerMove);
+    cv.addEventListener('pointerup', _manualPointerUp);
+    cv.addEventListener('pointerleave', _manualPointerUp);
+    cv.addEventListener('pointercancel', _manualPointerUp);
+    document.getElementById('manual-align-rotate').addEventListener('input', e => {
+      manualAlign.angle = parseFloat(e.target.value) * Math.PI / 180;
+      _updateManualReadout();
+      _drawManualFrame();
+    });
+    document.getElementById('manual-align-scale').addEventListener('input', e => {
+      manualAlign.scaleT1 = parseFloat(e.target.value) || 1;
+      _updateManualReadout();
+      _drawManualFrame();
+    });
+  });
+})();
+
+// ═══════════════════════════════════════════════════════════════
+//  Search-trace flash animation — every candidate the snug search
+//  evaluated (coarse grid → fine grid → translation grid → Nelder-Mead),
+//  flashed through in arrival order before settling on the final fit.
+// ═══════════════════════════════════════════════════════════════
+
+const PIPE_TRACE_TOTAL_MS = 9000;  // slow, deliberate sweep through every candidate
+let pipeTraceFrame = null;
+let pendingTraceData = null;  // { meaPhoto, spatialPhoto, trace, finalAnim } — waiting on the play button
+
+function stopPipeTraceAnimation() {
+  if (pipeTraceFrame) cancelAnimationFrame(pipeTraceFrame);
+  pipeTraceFrame = null;
+}
+
+function _lerp(a, b, t) { return a + (b - a) * t; }
+function _lerpAnim(a, b, t) {
+  return {
+    anim_angle: _lerp(a.anim_angle, b.anim_angle, t),
+    scale_t1:   _lerp(a.scale_t1,   b.scale_t1,   t),
+    canvas_tx:  _lerp(a.canvas_tx,  b.canvas_tx,  t),
+    canvas_ty:  _lerp(a.canvas_ty,  b.canvas_ty,  t),
+    fit:        _lerp(a.fit,        b.fit,        t),
+  };
+}
+
+function _updateScoreBar(fit) {
+  const fill  = document.getElementById('pipe-score-bar-fill');
+  const label = document.getElementById('pipe-score-bar-label');
+  if (!fill) return;
+  const pct = Math.max(0, Math.min(100, fit * 100));
+  fill.style.height     = pct + '%';
+  fill.style.background = _fitColor(fit);
+  if (label) label.textContent = pct.toFixed(0) + '%';
+}
+
+function _drawTraceFrame(meaImg, spImg, anim) {
+  const c = document.getElementById('pipe-anim-canvas-snug');
+  if (!c) return;
+  const ctx  = c.getContext('2d');
+  const size = c.width;
+  const cx = size / 2, cy = size / 2;
+
+  ctx.clearRect(0, 0, size, size);
+  ctx.drawImage(spImg, 0, 0, size, size);
+
+  ctx.save();
+  ctx.translate(cx + anim.canvas_tx, cy + anim.canvas_ty);
+  ctx.rotate(anim.anim_angle);
+  ctx.scale(anim.scale_t1, anim.scale_t1);
+  ctx.drawImage(meaImg, -cx, -cy, size, size);
+  ctx.restore();
+
+  _updateScoreBar(anim.fit);
+}
+
+// Stashes the search trace and shows the play button — the sweep only starts
+// once the user presses it, rather than auto-playing. The data stays in
+// pendingTraceData (not cleared) so the same sweep can be replayed afterwards.
+function armPipeTraceAnimation(meaPhotoSrc, spatialPhotoSrc, trace, finalAnim) {
+  stopPipeAnimation();
+  stopPipeTraceAnimation();
+  pendingTraceData = { meaPhoto: meaPhotoSrc, spatialPhoto: spatialPhotoSrc, trace, finalAnim };
+  _updateScoreBar(0);
+  const playBtn = document.getElementById('pipe-trace-play-btn');
+  if (playBtn) { playBtn.textContent = '▶ Play Fit Search'; playBtn.style.display = ''; }
+}
+
+function playPipeTraceAnimation() {
+  if (!pendingTraceData) return;
+  const { meaPhoto, spatialPhoto, trace, finalAnim } = pendingTraceData;
+  const playBtn = document.getElementById('pipe-trace-play-btn');
+  if (playBtn) playBtn.style.display = 'none';
+  startPipeTraceAnimation(meaPhoto, spatialPhoto, trace, finalAnim, () => {
+    const status = document.getElementById('pipe-status');
+    if (status) status.textContent = 'Done — review the masks below, then continue';
+    if (playBtn) { playBtn.textContent = '↻ Replay Fit Search'; playBtn.style.display = ''; }
+  });
+}
+
+// Sweeps through every candidate `trace` evaluated by the snug search in the
+// order they were tried, tweening smoothly between consecutive candidates
+// (rather than snapping) over PIPE_TRACE_TOTAL_MS, then settles on `finalAnim`
+// and hands off to the idle oscillation (startPipeAnimation) for Step 3.
+function startPipeTraceAnimation(meaPhotoSrc, spatialPhotoSrc, trace, finalAnim, onSettle) {
+  stopPipeAnimation();
+  stopPipeTraceAnimation();
+  const meaImg = new Image();
+  const spImg  = new Image();
+  let toLoad = 2;
+  const onLoad = () => {
+    if (--toLoad > 0) return;
+    _runTraceAnimation(meaImg, spImg, trace, finalAnim, meaPhotoSrc, spatialPhotoSrc, onSettle);
+  };
+  meaImg.onload = onLoad;
+  spImg.onload  = onLoad;
+  meaImg.src = meaPhotoSrc;
+  spImg.src  = spatialPhotoSrc;
+}
+
+function _runTraceAnimation(meaImg, spImg, trace, finalAnim, meaPhotoSrc, spatialPhotoSrc, onSettle) {
+  const n = trace.length;
+  if (n === 0) {
+    _settleTraceAnimation(meaPhotoSrc, spatialPhotoSrc, finalAnim, onSettle);
+    return;
+  }
+  const start = performance.now();
+  const step = () => {
+    const elapsed = performance.now() - start;
+    if (elapsed >= PIPE_TRACE_TOTAL_MS) {
+      _settleTraceAnimation(meaPhotoSrc, spatialPhotoSrc, finalAnim, onSettle);
+      return;
+    }
+    // Continuous position across [0, n-1]; tween between the two bracketing
+    // candidates so transitions are smooth instead of a hard cut each step.
+    const pos  = (elapsed / PIPE_TRACE_TOTAL_MS) * (n - 1);
+    const i0   = Math.floor(pos);
+    const i1   = Math.min(n - 1, i0 + 1);
+    const frac = pos - i0;
+    _drawTraceFrame(meaImg, spImg, _lerpAnim(trace[i0], trace[i1], frac));
+    pipeTraceFrame = requestAnimationFrame(step);
+  };
+  pipeTraceFrame = requestAnimationFrame(step);
+}
+
+function _settleTraceAnimation(meaPhotoSrc, spatialPhotoSrc, finalAnim, onSettle) {
+  stopPipeTraceAnimation();
+  for (const id of _animStatsIds()) {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = _animStatsHtml(finalAnim);
+  }
+  _updateScoreBar(finalAnim.fit);
+  startPipeAnimation(meaPhotoSrc, spatialPhotoSrc, finalAnim);
+  if (onSettle) onSettle();
+}
+
+
+// ═══════════════════════════════════════════════════════════════
+//  Step 2 — Mask pipeline (streaming)
+// ═══════════════════════════════════════════════════════════════
+
+function _buildStepCard(label, src) {
+  const div = document.createElement('div');
+  div.className = 'pipe-step';
+  const lbl = document.createElement('div');
+  lbl.className = 'pipe-step-label';
+  lbl.textContent = label;
+  const img = document.createElement('img');
+  img.src = src;
+  img.loading = 'lazy';
+  div.appendChild(lbl);
+  div.appendChild(img);
+  return div;
+}
+
+async function startPipelineStep() {
+  const view         = document.getElementById('pipeline-view');
+  const status       = document.getElementById('pipe-status');
+  const meaCol       = document.getElementById('pipe-mea-col');
+  const spCol        = document.getElementById('pipe-sp-col');
+  const cols         = document.getElementById('pipe-cols');
+  const finalSection = document.getElementById('pipe-final-section');
+  const hasMea       = !!wizardState.meaPath;
+
+  view.classList.add('active');
+  status.textContent = 'Computing… (~30 s)';
+  meaCol.innerHTML = '<div class="pipe-col-header">MEA</div>';
+  spCol.innerHTML  = '<div class="pipe-col-header">Spatial</div>';
+  meaCol.style.display = hasMea ? '' : 'none';
+  cols.classList.toggle('single', !hasMea);
+  finalSection.style.display = 'none';
+  stopPipeAnimation();
+  stopPipeTraceAnimation();
+  pendingTraceData = null;
+  const playBtn = document.getElementById('pipe-trace-play-btn');
+  if (playBtn) playBtn.style.display = 'none';
+  _updateScoreBar(0);
+
+  // A fresh run means a (possibly different) image pair — any manual
+  // alignment from a previous pair no longer applies, so fall back to snug
+  // (recomputed below) until/unless the user manually aligns this pair too.
+  wizardState.alignMethod = 'snug';
+  document.getElementById('pipe-method-snug').classList.add('selected');
+  document.getElementById('pipe-method-manual').classList.remove('selected');
+  manualAlign.ready = false; manualAlign.meaImg = null; manualAlign.spatialImg = null;
+  const manualStatus = document.getElementById('manual-align-status');
+  if (manualStatus) manualStatus.textContent = '';
+
+  const paramsObj = {
+    spatial: wizardState.spatialPath,
+    spatial_flip_x: wizardState.spatialFlipX ? '1' : '0', spatial_flip_y: wizardState.spatialFlipY ? '1' : '0',
+  };
+  if (hasMea) {
+    paramsObj.mea = wizardState.meaPath;
+    paramsObj.mea_flip_x = wizardState.meaFlipX ? '1' : '0';
+    paramsObj.mea_flip_y = wizardState.meaFlipY ? '1' : '0';
+  }
+  const params = new URLSearchParams(paramsObj);
+
+  try {
+    const resp    = await fetch('/pipeline_stream?' + params.toString());
+    const reader  = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf  = '';
+    let done = false;
+
+    while (!done) {
+      const { value, done: rDone } = await reader.read();
+      done = rDone;
+      buf += decoder.decode(value || new Uint8Array(), { stream: !done });
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+
+        if (msg.type === 'step') {
+          const col = msg.side === 'mea' ? meaCol : spCol;
+          col.appendChild(_buildStepCard(msg.label, msg.image));
+          status.textContent = `${msg.side === 'mea' ? 'MEA' : 'Spatial'}: step ${msg.index + 1} of ${msg.total}`;
+        } else if (msg.type === 'final') {
+          const gotMea = !!msg.mea_mask_img;
+          document.getElementById('pipe-final-mea').style.display = gotMea ? '' : 'none';
+          document.getElementById('pipe-final-mea').src     = msg.mea_mask_img || '';
+          document.getElementById('pipe-final-spatial').src = msg.spatial_mask_img;
+          document.getElementById('pipe-final-cols').classList.toggle('single', !gotMea);
+          document.getElementById('pipe-final-masks-header').textContent =
+            gotMea ? 'Final Tissue Masks' : 'Final Tissue Mask';
+          document.getElementById('pipe-align-section').style.display = gotMea ? '' : 'none';
+          finalSection.style.display = '';
+          if (gotMea) {
+            status.textContent = `Ready — press play to watch ${msg.trace.length} candidates tried`;
+            armPipeTraceAnimation(msg.mea_photo, msg.spatial_photo, msg.trace, msg.alignment);
+            initManualAlign(msg.mea_photo, msg.spatial_photo, msg.alignment);
+          } else {
+            status.textContent = 'Done — ST-only mode, no MEA to align — review the mask below, then continue';
+          }
+        } else if (msg.type === 'error') {
+          status.textContent = 'Error: ' + msg.message;
+          return;
+        }
+      }
+    }
+
+  } catch (e) {
+    status.textContent = 'Error: ' + e.message;
+  }
+}
+
+function continueToExplore() {
+  document.getElementById('pipeline-view').classList.remove('active');
+  startExploreStep();
+}
+
+function goBackToSelect() {
+  stopPipeAnimation();
+  document.getElementById('pipeline-view').classList.remove('active');
+  document.getElementById('select-view').classList.add('active');
+  // Ensure MEA / Capture B panel visibility matches current state
+  const photos = document.getElementById('select-photos');
+  const meaBtn = document.getElementById('mea-toggle-btn');
+  const hasMea = !!wizardState.meaPath;
+  photos.classList.toggle('mea-visible', hasMea);
+  if (meaBtn) {
+    meaBtn.textContent = hasMea ? '− Remove MEA alignment' : '+ Add MEA alignment';
+    meaBtn.classList.toggle('mea-on', hasMea);
+  }
+  const bBtn = document.getElementById('captureb-toggle-btn');
+  photos.classList.toggle('captureb-visible', wizardState.includeCaptureB);
+  if (bBtn) {
+    bBtn.textContent = wizardState.includeCaptureB ? '− Remove extra spatial slice' : '+ Add extra spatial slice';
+    bBtn.classList.toggle('captureb-on', wizardState.includeCaptureB);
+  }
+}
+
+
+// ═══════════════════════════════════════════════════════════════
+//  Step 1 — Select experiment
+// ═══════════════════════════════════════════════════════════════
+
+function refreshSelectPhotos() {
+  const meaImg = document.getElementById('select-mea-img');
+  const spImg  = document.getElementById('select-spatial-img');
+  const bImg   = document.getElementById('select-captureb-img');
+  if (wizardState.meaPath) meaImg.src = '/img?path=' + encodeURIComponent(wizardState.meaPath);
+  else meaImg.removeAttribute('src');
+  if (wizardState.spatialPath) spImg.src = '/img?path=' + encodeURIComponent(wizardState.spatialPath);
+  else spImg.removeAttribute('src');
+  _applyFlipPreview(meaImg, wizardState.meaFlipX, wizardState.meaFlipY);
+  _applyFlipPreview(spImg,  wizardState.spatialFlipX, wizardState.spatialFlipY);
+  // Capture B's own <img> src is set once by toggleCaptureBPanel() (its
+  // resolved reference tiff isn't known until that fetch resolves) — this
+  // just keeps its flip preview in sync with the checkboxes.
+  _applyFlipPreview(bImg, wizardState.captureBFlipX, wizardState.captureBFlipY);
+  document.getElementById('select-submit-btn').disabled = !wizardState.spatialPath;
+}
+
+// Fill an <select> with one <option> per image path, selecting `current`.
+// allowNone prepends a "— None (ST-only) —" option (used for the MEA select,
+// so the wizard can proceed with just a Spatial image and no MEA at all).
+function _populateImgSelect(selectEl, paths, current, allowNone) {
+  selectEl.innerHTML = '';
+  if (allowNone) {
+    const noneOpt = document.createElement('option');
+    noneOpt.value = ''; noneOpt.textContent = '— None (ST-only) —';
+    if (!current) noneOpt.selected = true;
+    selectEl.appendChild(noneOpt);
+  }
+  paths.forEach(p => {
+    const opt = document.createElement('option');
+    opt.value = p; opt.textContent = p.split('/').pop();
+    if (p === current) opt.selected = true;
+    selectEl.appendChild(opt);
+  });
+  selectEl.disabled = !allowNone && paths.length <= 1;
+}
+
+// Auto-match BRW to the chosen MEA image by slice name
+function _autoMatchBrw() {
+  if (wizardState.meaPath && wizardState.brwList.length) {
+    const sliceHint = wizardState.meaPath.split('/').pop().replace(/[_-]pic.*$/i,'').replace(/-?cropped/i,'');
+    wizardState.brwPath = wizardState.brwList.find(p => p.includes(sliceHint.split('-').slice(0,4).join('-')))
+      ?? wizardState.brwList[0];
+  } else {
+    wizardState.brwPath = null;
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  MEA edge-sharpening pen tool (Step 1)
+//
+//  Lets the user draw short lines directly onto the MEA photo to clarify
+//  a messy foreground/background edge before the tissue-mask algorithm
+//  runs on it. Strokes are drawn onto a canvas sized to the image's
+//  natural (full) resolution and overlaid pixel-for-pixel on the <img> via
+//  mea-edit-stage (see CSS) — no transform math needed for pointer
+//  mapping. "Save" flattens image + strokes into one PNG, POSTs it, and
+//  the wizard adopts the saved file as the new wizardState.meaPath so
+//  every downstream step (mask computation, alignment, explore) picks up
+//  the edit automatically.
+// ═══════════════════════════════════════════════════════════════
+
+const meaEdit = { active: false, ready: false, strokes: [], curStroke: null, drawing: false, penColor: '#fff' };
+
+function _meaEditCanvas() { return document.getElementById('mea-edit-canvas'); }
+
+// Pen color: the color least like the image, computed as the inverse of
+// its (downsampled, for speed) average RGB — "the opposite of the average"
+// keeps the drawn lines legible against any background/foreground tone.
+// Returned as {r,g,b} ints (not a CSS string) since this also gets sent to
+// the server as vector stroke data — see saveMeaEditedImage().
+function _computeContrastColor(imgEl) {
+  const c = document.createElement('canvas');
+  const w = 48, h = 48;
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(imgEl, 0, 0, w, h);
+  let data;
+  try { data = ctx.getImageData(0, 0, w, h).data; }
+  catch (e) { return { r: 255, g: 45, b: 85 }; }
+  let r = 0, g = 0, b = 0, n = 0;
+  for (let i = 0; i < data.length; i += 4) { r += data[i]; g += data[i+1]; b += data[i+2]; n++; }
+  r = Math.round(r / n); g = Math.round(g / n); b = Math.round(b / n);
+  return { r: 255 - r, g: 255 - g, b: 255 - b };
+}
+
+function _rgbCss(color) { return `rgb(${color.r},${color.g},${color.b})`; }
+
+function toggleMeaEditPen() {
+  const img = document.getElementById('select-mea-img');
+  const status = document.getElementById('mea-edit-status');
+  if (!img.src) return;
+  if (!img.complete || !img.naturalWidth) { status.textContent = 'Image still loading…'; return; }
+
+  meaEdit.active = !meaEdit.active;
+  const cv = _meaEditCanvas();
+  const showTools = meaEdit.active;
+  document.getElementById('mea-edit-size-wrap').style.display = showTools ? '' : 'none';
+  document.getElementById('mea-edit-undo-btn').style.display  = showTools ? '' : 'none';
+  document.getElementById('mea-edit-clear-btn').style.display = showTools ? '' : 'none';
+  document.getElementById('mea-edit-save-btn').style.display  = showTools ? '' : 'none';
+  document.getElementById('mea-edit-toggle-btn').classList.toggle('mea-edit-on', meaEdit.active);
+  cv.classList.toggle('pen-on', meaEdit.active);
+  cv.classList.toggle('pen-off', !meaEdit.active);
+  // Flip preview is a CSS transform on the <img> only (see _applyFlipPreview) —
+  // the canvas isn't part of it, so pointer↔pixel mapping would go crooked
+  // under a mirrored preview. Suspend the flip preview while editing (edits
+  // always apply to the image's natural orientation; the flip flags still
+  // apply on top at load time same as before) and lock the checkboxes so
+  // the two can't drift apart mid-stroke.
+  const flipX = document.getElementById('mea-flip-x');
+  const flipY = document.getElementById('mea-flip-y');
+  if (meaEdit.active) {
+    img.style.transform = 'none';
+    flipX.disabled = true; flipY.disabled = true;
+    if (!meaEdit.ready) {
+      cv.width = img.naturalWidth;
+      cv.height = img.naturalHeight;
+      meaEdit.penColor = _computeContrastColor(img);
+      meaEdit.strokes = [];
+      meaEdit.ready = true;
+    }
+    status.textContent = '';
+  } else {
+    _applyFlipPreview(img, wizardState.meaFlipX, wizardState.meaFlipY);
+    flipX.disabled = false; flipY.disabled = false;
+  }
+}
+
+// Called whenever wizardState.meaPath itself changes (new experiment, new
+// dropdown selection, MEA panel toggled off) — any in-progress edit refers
+// to a photo that's no longer selected, so drop it rather than let it leak
+// onto whatever image loads next.
+function resetMeaEditPen() {
+  meaEdit.active = false; meaEdit.ready = false;
+  meaEdit.strokes = []; meaEdit.curStroke = null; meaEdit.drawing = false;
+  const cv = _meaEditCanvas();
+  if (cv) {
+    cv.classList.remove('pen-on'); cv.classList.add('pen-off');
+    if (cv.width && cv.height) cv.getContext('2d').clearRect(0, 0, cv.width, cv.height);
+  }
+  document.getElementById('mea-edit-toggle-btn')?.classList.remove('mea-edit-on');
+  ['mea-edit-size-wrap', 'mea-edit-undo-btn', 'mea-edit-clear-btn', 'mea-edit-save-btn'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = 'none';
+  });
+  const status = document.getElementById('mea-edit-status');
+  if (status) status.textContent = '';
+  const flipX = document.getElementById('mea-flip-x');
+  const flipY = document.getElementById('mea-flip-y');
+  if (flipX) flipX.disabled = false;
+  if (flipY) flipY.disabled = false;
+}
+
+function _meaEditPoint(evt) {
+  const cv = _meaEditCanvas();
+  const rect = cv.getBoundingClientRect();
+  return {
+    x: (evt.clientX - rect.left) / rect.width * cv.width,
+    y: (evt.clientY - rect.top) / rect.height * cv.height,
+  };
+}
+
+function _meaEditStrokeStyle(ctx, stroke) {
+  ctx.strokeStyle = _rgbCss(stroke.color); ctx.lineWidth = stroke.size;
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+}
+
+function _meaEditPointerDown(evt) {
+  if (!meaEdit.active) return;
+  evt.preventDefault();
+  meaEdit.drawing = true;
+  const size = parseInt(document.getElementById('mea-edit-brush-size').value, 10) || 4;
+  meaEdit.curStroke = { color: meaEdit.penColor, size, pts: [_meaEditPoint(evt)] };
+  _meaEditCanvas().setPointerCapture(evt.pointerId);
+}
+
+function _meaEditPointerMove(evt) {
+  if (!meaEdit.active || !meaEdit.drawing || !meaEdit.curStroke) return;
+  const pt = _meaEditPoint(evt);
+  const pts = meaEdit.curStroke.pts;
+  const prev = pts[pts.length - 1];
+  pts.push(pt);
+  const ctx = _meaEditCanvas().getContext('2d');
+  _meaEditStrokeStyle(ctx, meaEdit.curStroke);
+  ctx.beginPath(); ctx.moveTo(prev.x, prev.y); ctx.lineTo(pt.x, pt.y); ctx.stroke();
+}
+
+function _meaEditPointerUp() {
+  if (!meaEdit.active || !meaEdit.drawing) return;
+  meaEdit.drawing = false;
+  if (meaEdit.curStroke && meaEdit.curStroke.pts.length > 1) meaEdit.strokes.push(meaEdit.curStroke);
+  meaEdit.curStroke = null;
+}
+
+function _meaEditRedrawAll() {
+  const cv = _meaEditCanvas();
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  for (const s of meaEdit.strokes) {
+    _meaEditStrokeStyle(ctx, s);
+    ctx.beginPath();
+    s.pts.forEach((p, i) => { if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); });
+    ctx.stroke();
+  }
+}
+
+function undoMeaEditStroke() {
+  if (!meaEdit.strokes.length) return;
+  meaEdit.strokes.pop();
+  _meaEditRedrawAll();
+}
+
+function clearMeaEditStrokes() {
+  if (!meaEdit.strokes.length) return;
+  meaEdit.strokes = [];
+  _meaEditRedrawAll();
+}
+
+// Sends the stroke points themselves (not a flattened raster) — the server
+// draws them onto its own copy of the source image. A full-resolution
+// flattened PNG can run several MB, well past a typical reverse proxy's
+// default request body cap; a few hundred points is a few KB.
+function saveMeaEditedImage() {
+  if (!wizardState.meaPath) return;
+  const status = document.getElementById('mea-edit-status');
+  if (!meaEdit.strokes.length) { status.textContent = 'Nothing to save'; return; }
+
+  const saveBtn = document.getElementById('mea-edit-save-btn');
+  status.textContent = 'Saving…';
+  saveBtn.disabled = true;
+
+  const payload = {
+    path: wizardState.meaPath,
+    strokes: meaEdit.strokes.map(s => ({
+      color: s.color,
+      size: s.size,
+      pts: s.pts.map(p => [Math.round(p.x * 100) / 100, Math.round(p.y * 100) / 100]),
+    })),
+  };
+
+  fetch('/api/save_edited_image', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+    .then(r => { if (!r.ok) throw new Error('save failed (' + r.status + ')'); return r.json(); })
+    .then(data => {
+      wizardState.meaPath = data.path;
+      const sel = document.getElementById('mea-img-select');
+      if (![...sel.options].some(o => o.value === data.path)) {
+        const opt = document.createElement('option');
+        opt.value = data.path; opt.textContent = data.path.split('/').pop();
+        sel.appendChild(opt);
+      }
+      sel.value = data.path;
+      if (!wizardState.meaList.includes(data.path)) wizardState.meaList.push(data.path);
+      resetMeaEditPen();
+      document.getElementById('select-mea-img').src =
+        _imgUrl(wizardState.meaPath, wizardState.meaFlipX, wizardState.meaFlipY);
+      status.textContent = 'Saved ✓';
+      setTimeout(() => { if (status.textContent === 'Saved ✓') status.textContent = ''; }, 2500);
+    })
+    .catch(err => { status.textContent = 'Save failed'; console.error(err); })
+    .finally(() => { saveBtn.disabled = false; });
+}
+
+(function _wireMeaEditPointerEvents() {
+  document.addEventListener('DOMContentLoaded', () => {
+    const cv = document.getElementById('mea-edit-canvas');
+    cv.addEventListener('pointerdown', _meaEditPointerDown);
+    cv.addEventListener('pointermove', _meaEditPointerMove);
+    cv.addEventListener('pointerup', _meaEditPointerUp);
+    cv.addEventListener('pointerleave', _meaEditPointerUp);
+    cv.addEventListener('pointercancel', _meaEditPointerUp);
+  });
+})();
+
+// ═══════════════════════════════════════════════════════════════
+//  Upload ST (Step 1 inline panel)
+// ═══════════════════════════════════════════════════════════════
+
+function toggleUploadST() {
+  const panel = document.getElementById('upload-st-panel');
+  panel.classList.toggle('open');
+}
+
+async function doUploadST() {
+  const expName    = document.getElementById('upload-exp-name').value.trim();
+  const imgFile    = document.getElementById('upload-img-file').files[0];
+  const cloupeFile = document.getElementById('upload-cloupe-file').files[0];
+  const status     = document.getElementById('upload-st-status');
+  const bar        = document.getElementById('upload-st-progress');
+  const fill       = document.getElementById('upload-st-progress-fill');
+  const btn        = document.getElementById('upload-st-submit-btn');
+
+  status.textContent = ''; status.className = '';
+  if (!expName)  { status.textContent = 'Enter an experiment name.'; status.className='err'; return; }
+  if (!imgFile)  { status.textContent = 'Select a tissue image.';    status.className='err'; return; }
+
+  const fd = new FormData();
+  fd.append('experiment_name', expName);
+  fd.append('image', imgFile);
+  if (cloupeFile) fd.append('cloupe', cloupeFile);
+
+  btn.disabled = true;
+  bar.classList.add('show'); fill.style.width = '0%';
+  status.textContent = 'Uploading…';
+
+  try {
+    const data = await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/upload/st/');
+      xhr.upload.onprogress = ev => {
+        if (ev.lengthComputable) fill.style.width = (ev.loaded / ev.total * 95) + '%';
+      };
+      xhr.onload = () => {
+        fill.style.width = '100%';
+        if (xhr.status === 200) {
+          try { resolve(JSON.parse(xhr.responseText)); }
+          catch { reject(new Error('Invalid response')); }
+        } else {
+          let msg = 'Upload failed';
+          try { msg = JSON.parse(xhr.responseText).error || msg; } catch {}
+          reject(new Error(msg));
+        }
+      };
+      xhr.onerror = () => reject(new Error('Network error'));
+      xhr.send(fd);
+    });
+
+    status.textContent = `Saved "${data.experiment}"`;
+    status.className = 'ok';
+    document.getElementById('upload-exp-name').value = '';
+    document.getElementById('upload-img-file').value = '';
+    document.getElementById('upload-cloupe-file').value = '';
+
+    // Reload experiment list and auto-select the new experiment
+    await loadExperiments(data.experiment);
+    document.getElementById('upload-st-panel').classList.remove('open');
+  } catch (err) {
+    status.textContent = err.message;
+    status.className = 'err';
+  } finally {
+    btn.disabled = false;
+    setTimeout(() => bar.classList.remove('show'), 800);
+  }
+}
+
+async function loadExperiments(autoSelectName) {
+  const data = await fetch('/api/experiments').then(r => r.json());
+  const sel  = document.getElementById('exp-select');
+  const meaSel = document.getElementById('mea-img-select');
+  const spSel  = document.getElementById('spatial-img-select');
+  sel.innerHTML = '<option value="">— select experiment —</option>';
+  data.forEach(exp => {
+    const opt = document.createElement('option');
+    opt.value = exp.name; opt.textContent = exp.name; opt._data = exp;
+    sel.appendChild(opt);
+  });
+
+  // Re-attach listeners only on first load (avoid duplicates on reload)
+  if (!sel._listenersAttached) {
+    sel._listenersAttached = true;
+    sel.addEventListener('change', () => {
+      const exp = sel.options[sel.selectedIndex]._data;
+      // The MEA panel's visibility (toggled via toggleMeaPanel()) is the source of
+      // truth for whether MEA is actually part of the wizard — the dropdown gets a
+      // default selection either way (so it's ready if the user turns MEA on later),
+      // but wizardState.meaPath must stay null while the panel is hidden, or
+      // submitSelectStep() will launch the MEA pipeline the user never opted into.
+      const meaVisible = document.getElementById('select-photos').classList.contains('mea-visible');
+      const defaultMea = exp ? (exp.mea[0] ?? null) : null;
+      wizardState.expName     = exp ? exp.name : null;
+      wizardState.meaPath     = meaVisible ? defaultMea : null;
+      wizardState.spatialPath = exp ? (exp.spatial[0] ?? null) : null;
+      wizardState.brwList     = exp ? (exp.brw || []) : [];
+      wizardState.meaList     = exp ? (exp.mea || []) : [];
+      wizardState.cloupePath  = exp ? (exp.cloupe || null) : null;
+      wizardState.meaFlipX = wizardState.meaFlipY = wizardState.spatialFlipX = wizardState.spatialFlipY = false;
+      ['mea-flip-x','mea-flip-y','spatial-flip-x','spatial-flip-y'].forEach(id =>
+        document.getElementById(id).checked = false);
+
+      // Two-capture support — reset on every experiment change, same
+      // treatment as MEA: an opt-in toggle on Step 1, decided fresh each
+      // time rather than carrying a stale decision from a previously
+      // selected experiment.
+      wizardState.cloupeList      = exp ? (exp.cloupes || []) : [];
+      wizardState.includeCaptureB = false;
+      wizardState.cloupePathA     = null;
+      wizardState.cloupePathB     = null;
+      wizardState.crossCloupeMode = null;
+      wizardState.cloupeAlignFit  = null;
+      resetCaptureBPanel();
+      resetMeaEditPen();
+
+      _populateImgSelect(meaSel, exp ? exp.mea : [], defaultMea, true);
+      _populateImgSelect(spSel,  exp ? exp.spatial : [], wizardState.spatialPath, false);
+      _autoMatchBrw();
+      refreshSelectPhotos();
+      _setupTwoCaptureUI();
+    });
+
+    meaSel.addEventListener('change', () => {
+      wizardState.meaPath = meaSel.value || null;
+      resetMeaEditPen();
+      _autoMatchBrw();
+      refreshSelectPhotos();
+    });
+    spSel.addEventListener('change', () => {
+      wizardState.spatialPath = spSel.value || null;
+      refreshSelectPhotos();
+    });
+
+    ['mea-flip-x','mea-flip-y','spatial-flip-x','spatial-flip-y','captureb-flip-x','captureb-flip-y'].forEach(id => {
+      document.getElementById(id).addEventListener('change', e => {
+        const map = {
+          'mea-flip-x': 'meaFlipX', 'mea-flip-y': 'meaFlipY',
+          'spatial-flip-x': 'spatialFlipX', 'spatial-flip-y': 'spatialFlipY',
+          'captureb-flip-x': 'captureBFlipX', 'captureb-flip-y': 'captureBFlipY',
+        };
+        wizardState[map[id]] = e.target.checked;
+        refreshSelectPhotos();
+      });
+    });
+  }
+
+  // Auto-select: newly uploaded experiment by name, or first experiment on initial load
+  if (autoSelectName) {
+    const idx = Array.from(sel.options).findIndex(o => o.value === autoSelectName);
+    if (idx >= 0) { sel.selectedIndex = idx; sel.dispatchEvent(new Event('change')); }
+  } else if (data.length) {
+    sel.selectedIndex = 1; sel.dispatchEvent(new Event('change'));
+  }
+}
+
+// ── Capture B toggle (Step 1) ─────────────────────────────────────────────────
+// "+ Add extra spatial slice" — same opt-in pattern as "+ Add MEA alignment":
+// only shown when the experiment actually has a second .cloupe file, decides
+// nothing on its own (no lock, no auto-detour) — just marks the intent, which
+// submitSelectStep()/startAlignmentWorkflows() act on afterward.
+
+function _setupTwoCaptureUI() {
+  const btn     = document.getElementById('captureb-toggle-btn');
+  const hasTwo  = wizardState.cloupeList.length >= 2;
+  btn.style.display = hasTwo ? '' : 'none';
+  if (!hasTwo) return;
+  // Default the Spatial dropdown to capture A's own paired reference photo —
+  // once there's a second candidate tissue photo in this experiment (capture
+  // B's), "Spatial" should unambiguously mean capture A rather than whichever
+  // of the two happened to sort first.
+  fetch('/api/cloupe_image?path=' + encodeURIComponent(wizardState.cloupeList[0]))
+    .then(r => r.json())
+    .then(data => {
+      if (!data.image) return;
+      wizardState.spatialPath = data.image;
+      const spSel = document.getElementById('spatial-img-select');
+      if (Array.from(spSel.options).some(o => o.value === data.image)) spSel.value = data.image;
+      refreshSelectPhotos();
+    })
+    .catch(() => {});
+}
+
+function resetCaptureBPanel() {
+  const photos = document.getElementById('select-photos');
+  const btn    = document.getElementById('captureb-toggle-btn');
+  photos.classList.remove('captureb-visible');
+  btn.textContent = '+ Add extra spatial slice';
+  btn.classList.remove('captureb-on');
+  document.getElementById('select-captureb-img').removeAttribute('src');
+  document.getElementById('captureb-img-name').textContent = '—';
+  document.getElementById('spatial-header-label').textContent = 'Spatial';
+  wizardState.captureBFlipX = wizardState.captureBFlipY = false;
+  document.getElementById('captureb-flip-x').checked = false;
+  document.getElementById('captureb-flip-y').checked = false;
+}
+
+function toggleCaptureBPanel() {
+  if (wizardState.cloupeList.length < 2) return;
+  const photos = document.getElementById('select-photos');
+  const btn    = document.getElementById('captureb-toggle-btn');
+  const on     = photos.classList.toggle('captureb-visible');
+  btn.textContent = on ? '− Remove extra spatial slice' : '+ Add extra spatial slice';
+  btn.classList.toggle('captureb-on', on);
+  wizardState.includeCaptureB = on;
+  // "Spatial" only needs the "- Capture A" suffix once there's a second
+  // spatial panel actually on screen to distinguish it from.
+  document.getElementById('spatial-header-label').textContent = on ? 'Spatial - Capture A' : 'Spatial';
+  if (on) {
+    const img  = document.getElementById('select-captureb-img');
+    const name = document.getElementById('captureb-img-name');
+    img.removeAttribute('src');
+    name.textContent = '…';
+    fetch('/api/cloupe_image?path=' + encodeURIComponent(wizardState.cloupeList[1]))
+      .then(r => r.json())
+      .then(data => {
+        if (data.image) {
+          img.src = '/img?path=' + encodeURIComponent(data.image);
+          name.textContent = data.image.split('/').pop();
+        } else {
+          name.textContent = '(no reference image found)';
+        }
+      })
+      .catch(() => { name.textContent = '(error)'; });
+  }
+}
+
+function toggleMeaPanel() {
+  const photos = document.getElementById('select-photos');
+  const btn    = document.getElementById('mea-toggle-btn');
+  const on     = photos.classList.toggle('mea-visible');
+  btn.textContent = on ? '− Remove MEA alignment' : '+ Add MEA alignment';
+  btn.classList.toggle('mea-on', on);
+  if (on) {
+    // Panel just became visible — the dropdown already carries a default
+    // selection (populated on experiment select), so pull it into the
+    // wizard state now that MEA is actually opted into.
+    wizardState.meaPath = document.getElementById('mea-img-select').value || null;
+    _autoMatchBrw();
+  } else {
+    // When hiding MEA, clear the selection so hasMea is false
+    wizardState.meaPath = null;
+    wizardState.brwPath = null;
+    document.getElementById('mea-img-select').selectedIndex = 0;
+    document.getElementById('mea-flip-x').checked = false;
+    document.getElementById('mea-flip-y').checked = false;
+  }
+  resetMeaEditPen();
+  refreshSelectPhotos();
+}
+
+// Leaving Step 1: if either optional panel was turned on, show Review first
+// (every reference image the wizard now knows about, side by side) before
+// running any alignment workflow. Otherwise — the plain single-Spatial case —
+// continue exactly as before, no extra step.
+function submitSelectStep() {
+  document.getElementById('select-view').classList.remove('active');
+  if (wizardState.includeCaptureB || wizardState.meaPath) {
+    startReviewStep();
+  } else {
+    _continueAfterSelect();
+  }
+}
+
+// ── Step 1.5a — Review ─────────────────────────────────────────────────────────
+
+function startReviewStep() {
+  document.getElementById('review-view').classList.add('active');
+
+  document.getElementById('review-spatial-img').src =
+    _imgUrl(wizardState.spatialPath, wizardState.spatialFlipX, wizardState.spatialFlipY);
+  document.getElementById('review-spatial-header-label').textContent =
+    wizardState.includeCaptureB ? 'Spatial - Capture A' : 'Spatial';
+
+  const bCard = document.getElementById('review-captureb-card');
+  if (wizardState.includeCaptureB) {
+    bCard.style.display = '';
+    fetch('/api/cloupe_image?path=' + encodeURIComponent(wizardState.cloupeList[1]))
+      .then(r => r.json())
+      .then(data => {
+        if (data.image) document.getElementById('review-captureb-img').src =
+          _imgUrl(data.image, wizardState.captureBFlipX, wizardState.captureBFlipY);
+      })
+      .catch(() => {});
+  } else {
+    bCard.style.display = 'none';
+  }
+
+  const meaCard = document.getElementById('review-mea-card');
+  if (wizardState.meaPath) {
+    meaCard.style.display = '';
+    document.getElementById('review-mea-img').src =
+      _imgUrl(wizardState.meaPath, wizardState.meaFlipX, wizardState.meaFlipY);
+  } else {
+    meaCard.style.display = 'none';
+  }
+}
+
+function goBackToSelectFromReview() {
+  document.getElementById('review-view').classList.remove('active');
+  document.getElementById('select-view').classList.add('active');
+}
+
+// Runs whichever alignment workflows are actually needed, in order: two-capture
+// footprint alignment first (if Capture B was included — everything downstream,
+// including MEA, needs that resolved coordinate frame first), then MEA+Spatial.
+function startAlignmentWorkflows() {
+  document.getElementById('review-view').classList.remove('active');
+  if (wizardState.includeCaptureB) {
+    startCloupeAlignStep();
+  } else {
+    _continueAfterSelect();
+  }
+}
+
+// ── Step 1.5b — Two-Capture Alignment ─────────────────────────────────────────
+// Reached from startAlignmentWorkflows() when Capture B was toggled on in Step 1.
+
+function startCloupeAlignStep() {
+  document.querySelectorAll('.wizard-view.active').forEach(el => el.classList.remove('active'));
+  document.getElementById('cloupe-align-view').classList.add('active');
+
+  const status = document.getElementById('cloupe-align-status');
+  status.textContent = ''; status.className = 'cloupe-align-status';
+  document.getElementById('cloupe-align-cols').style.display = 'none';
+  document.getElementById('cloupe-align-a-col').innerHTML = '<div class="pipe-col-header">Spatial - Capture A</div>';
+  document.getElementById('cloupe-align-b-col').innerHTML = '<div class="pipe-col-header">Spatial - Capture B</div>';
+  document.getElementById('cloupe-align-final-section').style.display = 'none';
+  stopCloupeAlignAnim();
+
+  // Including Capture B was already decided (Step 1) and reviewed (Review) —
+  // arriving here means "go ahead", so run the alignment immediately.
+  startCloupeAlign();
+}
+
+function goBackToReviewFromCloupeAlign() {
+  stopCloupeAlignAnim();
+  document.getElementById('cloupe-align-view').classList.remove('active');
+  document.getElementById('review-view').classList.add('active');
+}
+
+// Shared by submitSelectStep() (plain single-Spatial path), startAlignmentWorkflows()
+// (no Capture B to align), and confirmCloupeAlign()/declineCloupeAlign() (after
+// resolving Capture B) — routes to the MEA pipeline if MEA was selected, else Explore.
+function _continueAfterSelect() {
+  if (wizardState.meaPath) {
+    startPipelineStep();
+  } else {
+    startExploreStep();
+  }
+}
+
+// ── Two-capture (cloupe × cloupe) alignment pipeline ──────────────────────────
+
+let _mergedCloupeSpotsCache = null; // last /api/cloupe_merge_spots response, consumed by loadExploreSpots()
+
+// Same idle oscillation as the MEA↔Spatial pipeline (see _makeAlignAnim
+// above), just aimed at the two-capture step's own single canvas — a
+// separate instance so the two pipelines can run independently without
+// stepping on each other's animation state.
+const _cloupeAlignAnim = _makeAlignAnim(['cloupe-align-canvas']);
+
+function stopCloupeAlignAnim() { _cloupeAlignAnim.stop(); }
+function startCloupeAlignAnim(bPhotoSrc, aPhotoSrc, anim) { _cloupeAlignAnim.play(bPhotoSrc, aPhotoSrc, anim); }
+
+async function startCloupeAlign() {
+  const a = wizardState.cloupeList[0], b = wizardState.cloupeList[1];
+  const status  = document.getElementById('cloupe-align-status');
+  const colsEl  = document.getElementById('cloupe-align-cols');
+  const aCol    = document.getElementById('cloupe-align-a-col');
+  const bCol    = document.getElementById('cloupe-align-b-col');
+  const finalEl = document.getElementById('cloupe-align-final-section');
+
+  finalEl.style.display = 'none';
+  colsEl.style.display = '';
+  aCol.innerHTML = '<div class="pipe-col-header">Spatial - Capture A</div>';
+  bCol.innerHTML = '<div class="pipe-col-header">Spatial - Capture B</div>';
+  status.className = 'cloupe-align-status';
+  status.textContent = 'Extracting tissue footprints… (~20 s)';
+  stopCloupeAlignAnim();
+
+  try {
+    // Capture A's flips reuse the Spatial card's checkboxes (same image);
+    // Capture B has its own. Both actually feed the alignment now — flipping
+    // a photo without also flipping its spots would drift them apart.
+    const flipQs = `&a_flip_x=${wizardState.spatialFlipX ? '1' : '0'}&a_flip_y=${wizardState.spatialFlipY ? '1' : '0'}` +
+                   `&b_flip_x=${wizardState.captureBFlipX ? '1' : '0'}&b_flip_y=${wizardState.captureBFlipY ? '1' : '0'}`;
+    const resp    = await fetch('/api/cloupe_align_stream?a=' + encodeURIComponent(a) + '&b=' + encodeURIComponent(b) + flipQs);
+    const reader  = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '', done = false;
+
+    while (!done) {
+      const { value, done: rDone } = await reader.read();
+      done = rDone;
+      buf += decoder.decode(value || new Uint8Array(), { stream: !done });
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+
+        if (msg.type === 'step') {
+          // Reuses the same step-card builder as the MEA↔Spatial pipeline
+          // (Step 2), for a two-column step-by-step view in the same style.
+          const col = msg.side === 'a' ? aCol : bCol;
+          col.appendChild(_buildStepCard(msg.label, msg.image));
+          status.textContent = `${msg.side === 'a' ? 'Capture A' : 'Capture B'}: step ${msg.index + 1} of ${msg.total}`;
+        } else if (msg.type === 'final') {
+          document.getElementById('cloupe-align-mask-a').src = msg.a_mask_img;
+          document.getElementById('cloupe-align-mask-b').src = msg.b_mask_img;
+          document.getElementById('cloupe-align-fit').innerHTML = _animStatsHtml(msg.alignment);
+          finalEl.style.display = '';
+          wizardState.cloupeAlignFit = msg.alignment.fit;
+          status.textContent = 'Done — review the fit below, then confirm or retry';
+          status.classList.add(msg.alignment.fit >= 0.6 ? 'ok' : 'err');
+          startCloupeAlignAnim(msg.b_photo, msg.a_photo, msg.alignment);
+        } else if (msg.type === 'error') {
+          status.textContent = 'Error: ' + msg.message;
+          status.classList.add('err');
+        }
+      }
+    }
+  } catch (e) {
+    status.textContent = 'Error: ' + e.message;
+    status.classList.add('err');
+  }
+}
+
+async function confirmCloupeAlign() {
+  const a = wizardState.cloupeList[0], b = wizardState.cloupeList[1];
+  const status = document.getElementById('cloupe-align-status');
+  status.textContent = 'Merging spot sets…';
+  status.className = 'cloupe-align-status';
+  try {
+    const flipQs = `&a_flip_x=${wizardState.spatialFlipX ? '1' : '0'}&a_flip_y=${wizardState.spatialFlipY ? '1' : '0'}` +
+                   `&b_flip_x=${wizardState.captureBFlipX ? '1' : '0'}&b_flip_y=${wizardState.captureBFlipY ? '1' : '0'}`;
+    const data = await fetch('/api/cloupe_merge_spots?a=' + encodeURIComponent(a) + '&b=' + encodeURIComponent(b) + flipQs)
+      .then(r => r.json());
+    wizardState.cloupePathA     = a;
+    wizardState.cloupePathB     = b;
+    wizardState.cloupePath      = a;  // primary/back-compat single-path slot
+    wizardState.crossCloupeMode = 'merged';
+    wizardState.cloupeAlignFit  = data.fit;
+    // Capture A's tissue photo becomes "the" Spatial reference image from here
+    // on — all spots (including B's, now warped) live in its pixel space, so
+    // MEA alignment (if turned on) needs to target it, not whatever the Step 1
+    // Spatial dropdown happened to have selected before this ran.
+    wizardState.spatialPath = data.img_a_path;
+    // NOT resetting spatialFlipX/Y here (unlike the pre-flip-support version
+    // of this code) — the merge just baked those exact flip values into the
+    // merged spot coordinates server-side, so Explore/Step 2 must keep
+    // requesting capture A's photo with the same flips or the tissue photo
+    // and the spots painted on it will drift apart.
+    const spSel = document.getElementById('spatial-img-select');
+    if (Array.from(spSel.options).some(o => o.value === data.img_a_path)) spSel.value = data.img_a_path;
+    _mergedCloupeSpotsCache = data;
+    refreshSelectPhotos();
+    // MEA (if toggled on) was already decided back on Step 1 and reviewed in
+    // Review — wizardState.meaPath is already whatever it should be, so just
+    // continue the same way any experiment would from here.
+    document.getElementById('cloupe-align-view').classList.remove('active');
+    _continueAfterSelect();
+  } catch (e) {
+    status.textContent = 'Error merging spots: ' + e.message;
+    status.className = 'cloupe-align-status err';
+  }
+}
+
+async function declineCloupeAlign() {
+  const chosen = wizardState.cloupeList[0];
+  wizardState.cloupePathA     = chosen;
+  wizardState.cloupePathB     = null;
+  wizardState.cloupePath      = chosen;
+  wizardState.crossCloupeMode = 'single';
+  _mergedCloupeSpotsCache = null;
+  stopCloupeAlignAnim();
+
+  const status = document.getElementById('cloupe-align-status');
+  status.textContent = 'Continuing with one capture…';
+  status.className = 'cloupe-align-status';
+
+  // Point the Spatial reference image at whichever photo actually belongs to
+  // the chosen capture (same fuzzy stem-match the merged path uses server-side)
+  // rather than leaving whatever the Step 1 dropdown happened to have picked.
+  try {
+    const data = await fetch('/api/cloupe_image?path=' + encodeURIComponent(chosen)).then(r => r.json());
+    if (data.image) {
+      wizardState.spatialPath = data.image;
+      wizardState.spatialFlipX = wizardState.spatialFlipY = false;
+      document.getElementById('spatial-flip-x').checked = false;
+      document.getElementById('spatial-flip-y').checked = false;
+      const spSel = document.getElementById('spatial-img-select');
+      if (Array.from(spSel.options).some(o => o.value === data.image)) spSel.value = data.image;
+      refreshSelectPhotos();
+    }
+  } catch (e) { /* keep whatever Spatial image was already selected */ }
+
+  document.getElementById('cloupe-align-view').classList.remove('active');
+  _continueAfterSelect();
+}
+
+
+// ═══════════════════════════════════════════════════════════════
+//  Explore view
+// ═══════════════════════════════════════════════════════════════
+
+let expElecs     = null;   // [{ch_idx, row, col, rms_uv}]
+let expSpots          = null;   // [{barcode, x, y, cluster?, source?, src_idx?}] in Spatial image pixel coords
+                                 // cluster is absent for merged (two-capture) spots — see clusterRgb()
+let expClusterColors  = null;   // ['rgb(r,g,b)', ...] indexed by cluster id (Loupe Graph-based palette); null in merged mode
+let expClusterNames   = null;   // ['Cluster 1', ...] indexed by cluster id; null in merged mode
+let expZSlice         = 0;      // active capture in two-capture 'merged' mode: 0 = capture A, 1 = capture B
+// Per-capture reference tiff path + native (un-warped) pixel dimensions, from
+// merged_cloupe_spots() — lets the Spatial side panel show each capture's own
+// photo (at its own native scale) when the Z slider selects it, rather than
+// always showing capture A's photo under capture B's warped-into-A spots.
+let expImgAPath = null, expImgBPath = null;
+let expImgAW = 3000, expImgAH = 3000;
+let expImgBW = 3000, expImgBH = 3000;
+let expElecSp         = null;   // [{ch_idx, row, col, rms_uv, x_sp, y_sp}] electrodes in Spatial coords
+let expOutlines       = null;   // {mea: [[x,y],...], spatial: [[x,y],...]} tissue mask hulls, Spatial coords
+let expShowOutlines   = false;
+let expCloupePath     = null;
+let expSpatialW       = 3000;
+let expSpatialH       = 3000;
+let expSpatialImgBitmap = null;
+let expDetailMode = null;  // 'trace' | 'gene'
+let expProjZoom  = 1.0;
+let expProjPanX  = 0.0;
+let expProjPanY  = 0.0;
+let _projDragPrev = null;
+let expHovSpot        = null;
+let expPinnedSpot     = null;
+let expDuration  = 3600;
+let expBrwPath   = null;
+let expTraceT    = 0;      // trace window start (s)
+let expPinnedCh  = null;   // clicked electrode ch_idx
+let expHovCh     = null;   // hovered electrode ch_idx
+let expMaxRms    = 1;
+let expWindowRms = null;   // [rms_uv, ...] indexed by ch_idx — activity around the current
+                           // slider time; drives electrode colour (the "universal time" view)
+let _winRmsTimer = null;   // debounce handle for the windowed-RMS fetch
+let expPlaying   = false;  // universal-time auto-advance ("play") on/off
+let _playTimer   = null;   // setInterval handle for auto-advance
+let expMode         = 'inspect';  // 'inspect' | 'lasso'
+let lassoMode       = 'subset';  // 'subset' | 'slice' | 'zone' — see setLassoMode()
+let expLassoTarget  = null;   // 'uni' | 'loc' | 'ab' | 'zoneA' | 'zoneB' | null — which polygon is being drawn
+let _lassoDragging  = false;
+
+// Background image — optional reference layer drawn behind the ST dot map,
+// imported from the current experiment's directory. Serves either an
+// aesthetic purpose (tissue photo backdrop) or a scientific one (manually
+// aligning a foreign data format image via scale/rotate/position).
+let expBgSrc         = null;   // selected relative path, or null
+let expBgImg         = null;   // loaded Image once fetched
+let expBgNaturalW    = 0;
+let expBgNaturalH    = 0;
+let expBgScale       = 1;      // user multiplier on top of the auto "fit to Spatial extent" scale
+let expBgRotDeg      = 0;
+let expBgOpacity     = 0.6;
+let expBgOffsetX     = 0;      // world-space (Spatial pixel) offset from the Spatial image center
+let expBgOffsetY     = 0;
+let expBgFlipX       = false;  // mirror left-right
+let expBgFlipY       = false;  // mirror top-bottom
+let expBgMoveMode    = false;
+let _bgDragPrev      = null;
+let _lassoDrawPath  = null;   // [{wx,wy},...] path currently being drawn
+let _lassoClipWarning = null;
+let _lassoSizeWarning = null;
+
+// Every lasso mode that means "two independently-drawn regions, compared
+// against each other" — Subset comparison's Universe/Local (Local clipped to
+// Universe — see the containment handling in computeLassoSelections) and
+// Zone vs Zone's Zone A/Zone B (no containment) — stores its polygon + the
+// spots/electrodes inside it here, keyed by the same name used everywhere
+// else a region needs naming: button ids (`lasso-btn-${key}`), expLassoTarget
+// values, and session-save field names. A future mode of this same shape
+// means adding one entry here, not touching every function that used to
+// have one branch per named global (see kairns/Manual-Audit.md, finding #2).
+//
+// "Slice vs Slice" (ab) deliberately isn't in here: it's one loop split by
+// *source* (capture A vs capture B), always cross-capture, not two
+// independently-drawn polygons — forcing it into this shape would be fake
+// symmetry, not real deduplication — so it keeps its own bespoke
+// expLassoABPoly/expLassoABSpotsA/expLassoABSpotsB below.
+const lassoRegions = {
+  uni:   { poly: null, spots: null, elecs: null },
+  loc:   { poly: null, spots: null, elecs: null },
+  zoneA: { poly: null, spots: null, elecs: null },
+  zoneB: { poly: null, spots: null, elecs: null },
+};
+
+// "Slice vs Slice" lasso mode (two-capture only) — a single loop compared across both
+// aligned captures rather than two loops compared within one capture.
+let expLassoABPoly   = null;   // completed loop (world coords), same frame as Uni/Loc
+let expLassoABSpotsA = null;   // capture-A spot indices (into expSpots) inside the loop
+let expLassoABSpotsB = null;   // capture-B spot indices (into expSpots) inside the loop
+let expTraceVMax = 50;  // fixed y-axis for all traces (µV), set when BRW loads
+let expImgBitmap = null;
+
+// Viridis colormap (piece-wise linear)
+const VIRIDIS = [[0,[68,1,84]],[0.25,[59,82,139]],[0.5,[33,145,140]],[0.75,[94,201,98]],[1,[253,231,37]]];
+function viridis(t) {
+  t = Math.max(0, Math.min(1, t));
+  for (let i = 1; i < VIRIDIS.length; i++) {
+    if (t <= VIRIDIS[i][0]) {
+      const [t0,c0] = VIRIDIS[i-1], [t1,c1] = VIRIDIS[i];
+      const f = (t-t0)/(t1-t0);
+      return `rgb(${Math.round(c0[0]+(c1[0]-c0[0])*f)},${Math.round(c0[1]+(c1[1]-c0[1])*f)},${Math.round(c0[2]+(c1[2]-c0[2])*f)})`;
+    }
+  }
+  return 'rgb(253,231,37)';
+}
+
+// p-th percentile of an array of numbers (linear nearest-rank, 0<=p<=1)
+function percentile(arr, p) {
+  const s = [...arr].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor(p * s.length))];
+}
+
+function startExploreStep() {
+  document.getElementById('explore-view').classList.add('active');
+
+  const hasMea = !!wizardState.meaPath;
+
+  // Mode chip in the explore topbar
+  const chip = document.getElementById('exp-mode-chip');
+  if (chip) {
+    chip.textContent    = hasMea ? 'ST + MEA' : 'ST';
+    chip.className      = 'exp-mode-chip ' + (hasMea ? 'st-plus-mea' : 'st-only');
+  }
+
+  // ST-only mode (no MEA selected in Step 1): hide the electrode/alignment
+  // UI entirely rather than showing dead panels with no data. The lasso
+  // gene-comparison flow below doesn't touch any of this — it only needs
+  // expSpots/expCloupePath, loaded further down regardless of MEA.
+  for (const id of ['exp-brw-controls', 'exp-time-bar', 'exp-mea-panel', 'exp-anim-panel']) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = hasMea ? '' : 'none';
+  }
+  if (!hasMea) {
+    expElecs = null; expElecSp = null; expOutlines = null;
+  } else {
+    // Explore's own alignment-preview canvas is a separate animator from the
+    // snug card's (see _expAnim) so it can independently reflect whichever
+    // method is currently selected, rather than whatever the shared
+    // animator last happened to render.
+    _syncExploreAnimToMethod();
+  }
+
+  // Populate BRW dropdown from the wizard's selected experiment
+  const brwSel = document.getElementById('brw-sel');
+  brwSel.innerHTML = '<option value="">— select slice —</option>';
+  wizardState.brwList.forEach(p => {
+    const o = document.createElement('option');
+    o.value = p;
+    o.textContent = p.split('/').pop().replace(/\.brw$/i, '');
+    brwSel.appendChild(o);
+  });
+  if (wizardState.brwPath) brwSel.value = wizardState.brwPath;
+  else if (wizardState.brwList.length) brwSel.selectedIndex = 1;
+
+  // Load Spatial image for reference panels
+  const spImg = document.getElementById('exp-spatial-img');
+  expSpatialImgBitmap = null;
+  if (wizardState.spatialPath) {
+    spImg.src = _imgUrl(wizardState.spatialPath, wizardState.spatialFlipX, wizardState.spatialFlipY);
+    spImg.style.display = '';
+    const _si = new Image();
+    _si.src = spImg.src;
+    _si.onload = async () => {
+      expSpatialImgBitmap = await createImageBitmap(_si);
+      sizeProjectedCanvas();
+      renderProjectedCanvas();
+    };
+  } else {
+    spImg.style.display = 'none';
+  }
+
+  // Load Visium spots from cloupe file
+  expSpots      = null;
+  expHovSpot    = null;
+  expPinnedSpot = null;
+  updateDetailVisibility();
+  expCloupePath = wizardState.cloupePath;
+  if (expCloupePath) loadExploreSpots(expCloupePath);
+  else { clearSpatialCanvas(); updateZSliceUI(); }
+
+  brwSel.onchange = () => loadExploreBrw(brwSel.value);
+  if (brwSel.value) loadExploreBrw(brwSel.value);
+
+  // Background image is per-experiment — drop any previously loaded image
+  // and repopulate the picker for the newly selected experiment.
+  expBgSrc = null; expBgImg = null;
+  expBgMoveMode = false;
+  const bgSel = document.getElementById('bg-img-select');
+  if (bgSel) bgSel.value = '';
+  const bgMoveChk = document.getElementById('bg-move-mode');
+  if (bgMoveChk) bgMoveChk.checked = false;
+  document.getElementById('exp-projected-canvas').classList.remove('bg-move-mode');
+  document.getElementById('bg-panel').classList.remove('open');
+  resetBgTransform(false);
+  loadBgImageList();
+}
+
+function restartWizard() {
+  stopTimePlay();
+  stopPipeAnimation();
+  stopExpAnimation();
+  stopCloupeAlignAnim();
+  wizardState.alignMethod = 'snug';
+  document.getElementById('explore-view').classList.remove('active');
+  document.getElementById('pipeline-view').classList.remove('active');
+  document.getElementById('cloupe-align-view').classList.remove('active');
+  document.getElementById('review-view').classList.remove('active');
+  document.getElementById('select-view').classList.add('active');
+  // Collapse MEA / Capture B panels back to default
+  const photos = document.getElementById('select-photos');
+  const meaBtn = document.getElementById('mea-toggle-btn');
+  photos.classList.remove('mea-visible');
+  if (meaBtn) { meaBtn.textContent = '+ Add MEA alignment'; meaBtn.classList.remove('mea-on'); }
+  resetCaptureBPanel();
+  const sel = document.getElementById('exp-select');
+  if (sel.options.length > 1) {
+    sel.selectedIndex = 1;
+    sel.dispatchEvent(new Event('change'));
+  }
+}
+
+// Manual alignment is 4 numbers this browser already holds (manualAlign),
+// not something the server can be trusted to still have cached — the
+// "manual" cache slot /api/manual_alignment writes lives in whichever
+// gunicorn worker handled that POST, and this app runs multiple workers with
+// independent memory. Appending these to every align_method=manual request
+// makes /api/electrode_spatial_coords self-sufficient regardless of which
+// worker answers, instead of silently falling back to the algorithmic
+// (snug) alignment when a different worker gets asked.
+function _manualAlignQs() {
+  if (wizardState.alignMethod !== 'manual' || manualAlign.angle == null) return '';
+  return `&manual_angle=${manualAlign.angle}&manual_scale_t1=${manualAlign.scaleT1}` +
+         `&manual_canvas_tx=${manualAlign.canvasTx}&manual_canvas_ty=${manualAlign.canvasTy}`;
+}
+
+async function loadExploreBrw(brwPath) {
+  if (!brwPath) return;
+  stopTimePlay();
+  expBrwPath   = brwPath;
+  expElecs     = null;
+  expElecSp    = null;
+  expOutlines  = null;
+  expImgBitmap = null;
+  expPinnedCh  = null;
+  expHovCh     = null;
+  updateDetailVisibility();
+  document.getElementById('exp-status').textContent = 'Computing RMS… (~30 s first time)';
+  document.getElementById('exp-elec-detail').textContent = '—';
+  clearTraceChart();
+
+  // Load MEA image
+  const meaPath = wizardState.meaPath;
+  if (meaPath) {
+    const img = new Image();
+    img.src = _imgUrl(meaPath, wizardState.meaFlipX, wizardState.meaFlipY);
+    await new Promise(r => { img.onload = r; img.onerror = r; });
+    expImgBitmap = await createImageBitmap(img);
+  }
+  sizeExpCanvas();
+
+  try {
+    const data = await fetch('/api/brw_summary?path=' + encodeURIComponent(brwPath)).then(r => r.json());
+    expElecs    = data.channels;
+    expDuration = data.duration_sec;
+    // 97th-percentile (not raw max) of full-recording RMS — a single shorted/
+    // saturated electrode can otherwise be 10-100x every real one and pin the
+    // colour/trace scale so all genuine activity collapses to one dark shade.
+    expMaxRms   = Math.max(percentile(expElecs.map(e => e.rms_uv), 0.97), 0.001);
+    // Fixed trace y-axis: round 5×maxRMS up to nearest 10 µV
+    expTraceVMax = Math.ceil(expMaxRms * 5 / 10) * 10;
+
+    const sl = document.getElementById('exp-time-slider');
+    sl.max   = Math.max(0, Math.floor(expDuration - 10));
+    sl.value = 0;
+    expTraceT    = 0;
+    expWindowRms = null;
+    updateTimeReadout();
+    fetchWindowRms(0);
+
+    document.getElementById('exp-status').textContent =
+      `${expElecs.length} electrodes · ${(expDuration/60).toFixed(1)} min`;
+    document.getElementById('exp-cbar-max').textContent = expMaxRms.toFixed(1) + ' µV';
+    drawColorbar();
+    renderExpCanvas();
+
+    // Project electrodes into Spatial coords (runs mask alignment in background)
+    const spatPath = wizardState.spatialPath;
+    if (meaPath && spatPath) {
+      document.getElementById('exp-spot-detail').textContent = 'Aligning to Spatial…';
+      const flipQs = `&mea_flip_x=${wizardState.meaFlipX?'1':'0'}&mea_flip_y=${wizardState.meaFlipY?'1':'0'}` +
+                     `&spatial_flip_x=${wizardState.spatialFlipX?'1':'0'}&spatial_flip_y=${wizardState.spatialFlipY?'1':'0'}` +
+                     `&align_method=${wizardState.alignMethod}${_manualAlignQs()}`;
+      fetch(`/api/electrode_spatial_coords?mea=${encodeURIComponent(meaPath)}&spatial=${encodeURIComponent(spatPath)}&brw=${encodeURIComponent(brwPath)}${flipQs}`)
+        .then(r => r.json())
+        .then(d => {
+          expElecSp   = d.electrodes;
+          expOutlines = d.outlines || null;
+          renderSpatialCanvas();
+          renderProjectedCanvas();
+          const dbg = d.debug || {};
+          const _fitPct = Math.round(d.fit * 100);
+          document.getElementById('exp-spot-detail').textContent =
+            (expSpots ? `${_visibleSpotCount()} spots · ` : '') +
+            `${expElecSp.length} electrodes · alignment fit ${_fitPct}%`;
+          if (_hasAnyLassoDrawn()) computeLassoSelections();
+        })
+        .catch(() => {});
+    }
+  } catch (e) {
+    document.getElementById('exp-status').textContent = 'Error: ' + e.message;
+  }
+}
+
+function sizeExpCanvas() {
+  const c    = document.getElementById('exp-canvas');
+  const wrap = document.getElementById('exp-canvas-wrap');
+  const sz   = Math.min(wrap.clientWidth, wrap.clientHeight) * 0.97 || 500;
+  c.width    = sz;
+  c.height   = sz;
+  c.style.width  = sz + 'px';
+  c.style.height = sz + 'px';
+}
+
+_onExploreDomReady(() =>
+  new ResizeObserver(() => { sizeExpCanvas(); renderExpCanvas(); })
+    .observe(document.getElementById('exp-canvas-wrap')));
+
+function getDrawParams() {
+  const c  = document.getElementById('exp-canvas');
+  const sz = c.width;
+  if (!expImgBitmap) return { drawX:0, drawY:0, drawW:sz, drawH:sz };
+  const iw = expImgBitmap.width, ih = expImgBitmap.height;
+  const sc = Math.min(sz/iw, sz/ih);
+  const dw = iw*sc, dh = ih*sc;
+  return { drawX:(sz-dw)/2, drawY:(sz-dh)/2, drawW:dw, drawH:dh };
+}
+
+function elecToCanvas(row, col, dp) {
+  const r = wizardState.meaFlipY ? (63 - row) : row;
+  const c = wizardState.meaFlipX ? (63 - col) : col;
+  return { x: dp.drawX + c/63 * dp.drawW, y: dp.drawY + r/63 * dp.drawH };
+}
+
+function renderExpCanvas() {
+  const c   = document.getElementById('exp-canvas');
+  const ctx = c.getContext('2d');
+  const sz  = c.width;
+  ctx.clearRect(0, 0, sz, sz);
+
+  const dp = getDrawParams();
+
+  // Image background
+  if (expImgBitmap) {
+    ctx.drawImage(expImgBitmap, dp.drawX, dp.drawY, dp.drawW, dp.drawH);
+  } else {
+    ctx.fillStyle = '#0b0b1c';
+    ctx.fillRect(0, 0, sz, sz);
+  }
+
+  // Mask outline (MEA, in this image's own pixel coordinates)
+  if (expShowOutlines && expOutlines && expOutlines.mea_native && expImgBitmap) {
+    const iw = expImgBitmap.width, ih = expImgBitmap.height;
+    ctx.beginPath();
+    expOutlines.mea_native.forEach(([x, y], i) => {
+      const px = dp.drawX + (x / iw) * dp.drawW;
+      const py = dp.drawY + (y / ih) * dp.drawH;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    });
+    ctx.closePath();
+    ctx.strokeStyle = '#7eb8f7';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  if (!expElecs) return;
+
+  // Electrode dots
+  for (const e of expElecs) {
+    const p      = elecToCanvas(e.row, e.col, dp);
+    const act    = expWindowRms ? expWindowRms[e.ch_idx] : e.rms_uv;
+    const t      = act / expMaxRms;
+    const pinned = expPinnedCh === e.ch_idx;
+    const hov    = expHovCh   === e.ch_idx;
+    const r      = pinned ? 6 : hov ? 5 : 3;
+
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI*2);
+    ctx.fillStyle = viridis(t);
+    ctx.globalAlpha = pinned || hov ? 1.0 : 0.82;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    if (pinned || hov) {
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth   = pinned ? 2 : 1.5;
+      ctx.stroke();
+    }
+  }
+}
+
+function drawColorbar() {
+  const c   = document.getElementById('exp-cbar');
+  const ctx = c.getContext('2d');
+  const g   = ctx.createLinearGradient(0, 0, c.width, 0);
+  for (let i = 0; i <= 20; i++) g.addColorStop(i/20, viridis(i/20));
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, c.width, c.height);
+}
+
+function findNearestElec(cx, cy, dp, threshold=14) {
+  if (!expElecs) return null;
+  let best = null, bestD = threshold;
+  for (const e of expElecs) {
+    const p = elecToCanvas(e.row, e.col, dp);
+    const d = Math.hypot(cx - p.x, cy - p.y);
+    if (d < bestD) { best = e; bestD = d; }
+  }
+  return best;
+}
+
+function expCanvasCoords(e) {
+  const c    = document.getElementById('exp-canvas');
+  const rect = c.getBoundingClientRect();
+  return {
+    cx: (e.clientX - rect.left)  * (c.width  / rect.width),
+    cy: (e.clientY - rect.top)   * (c.height / rect.height),
+  };
+}
+
+function onExpMove(e) {
+  if (expMode !== 'inspect') return;
+  const {cx, cy} = expCanvasCoords(e);
+  const hit = findNearestElec(cx, cy, getDrawParams());
+  const newCh = hit ? hit.ch_idx : null;
+  if (newCh !== expHovCh) {
+    expHovCh = newCh;
+    renderExpCanvas();
+    renderProjectedCanvas();
+    if (hit && expPinnedCh === null) showElecInfo(hit);
+  }
+}
+
+function onExpLeave() {
+  if (expMode !== 'inspect') return;
+  if (expHovCh !== null) { expHovCh = null; renderExpCanvas(); renderProjectedCanvas(); }
+  if (expPinnedCh === null) document.getElementById('exp-elec-detail').textContent = '—';
+}
+
+function onExpClick(e) {
+  const {cx, cy} = expCanvasCoords(e);
+  const hit = findNearestElec(cx, cy, getDrawParams());
+  if (hit) {
+    pinElectrode(hit);
+  } else {
+    expPinnedCh = null;
+    renderExpCanvas();
+    renderProjectedCanvas();
+    document.getElementById('exp-elec-detail').textContent = '—';
+    updateDetailVisibility();
+  }
+}
+
+// Pinning an electrode and pinning a spot are mutually exclusive — the detail
+// panel/card has room for only one chart (trace vs. gene expression), so
+// selecting one clears the other rather than leaving a stale, hidden pin.
+function pinElectrode(elec) {
+  expPinnedCh = elec.ch_idx;
+  if (expPinnedSpot !== null) {
+    expPinnedSpot = null;
+    document.getElementById('exp-spot-detail').textContent =
+      expSpots ? `${_visibleSpotCount()} spots — hover to explore` : '—';
+    clearGeneChart();
+  }
+  renderExpCanvas(); renderProjectedCanvas(); renderSpatialCanvas();
+  showElecInfo(elec);
+  loadAndDrawTrace(elec.ch_idx, expTraceT);
+  updateDetailVisibility();
+}
+
+function pinSpot(idx) {
+  expPinnedSpot = idx;
+  if (expPinnedCh !== null) {
+    expPinnedCh = null;
+    document.getElementById('exp-elec-detail').textContent = '—';
+    clearTraceChart();
+  }
+  renderSpatialCanvas(); renderProjectedCanvas(); renderExpCanvas();
+  showSpotInfo(idx);
+  loadAndDrawGeneExpr(idx);
+  updateDetailVisibility();
+}
+
+function setDetailMode(mode) {
+  expDetailMode = mode;
+  document.getElementById('exp-trace').style.display        = mode === 'trace' ? 'block' : 'none';
+  document.getElementById('exp-gene-chart').style.display   = mode === 'gene'  ? 'block' : 'none';
+}
+
+// The detail panel is a drawer (hero layout) or floating card (split layout) that
+// only appears once something is pinned — not a permanently-occupying info bar.
+function updateDetailVisibility() {
+  const active = expPinnedCh !== null || expPinnedSpot !== null;
+  document.getElementById('exp-detail-panel').classList.toggle('exp-detail-active', active);
+}
+
+function showElecInfo(e) {
+  document.getElementById('exp-elec-detail').textContent =
+    `R${e.row} C${e.col} · ${e.rms_uv.toFixed(1)} µV`;
+}
+
+async function loadAndDrawTrace(chIdx, tStart) {
+  if (!expBrwPath) return;
+  try {
+    const data = await fetch(
+      `/api/brw_trace?path=${encodeURIComponent(expBrwPath)}&ch=${chIdx}&t=${tStart}&dur=10`
+    ).then(r => r.json());
+    drawTraceChart(data);
+  } catch (err) { console.error(err); }
+}
+
+function drawTraceChart(data) {
+  const c   = document.getElementById('exp-trace');
+  const body = document.getElementById('exp-detail-body');
+  const { t, v } = data;
+  if (!t || !t.length) return;
+  setDetailMode('trace');
+  const W   = body.clientWidth  || 400;
+  const H   = body.clientHeight || 150;
+  c.width   = W; c.height = H;
+  const ctx = c.getContext('2d');
+
+  ctx.fillStyle = '#0b0b1c';
+  ctx.fillRect(0, 0, W, H);
+
+  const PAD  = { l:46, r:10, t:6, b:22 };
+  const pW   = W - PAD.l - PAD.r;
+  const pH   = H - PAD.t - PAD.b;
+  const tMin = t[0], tMax = t[t.length-1];
+  // Fixed symmetric y-axis so all electrodes are comparable
+  const vLo = -expTraceVMax, vHi = expTraceVMax;
+
+  const toX = ti => PAD.l + (ti - tMin) / (tMax - tMin) * pW;
+  const toY = vi => PAD.t + (1 - (vi - vLo) / (vHi - vLo)) * pH;
+
+  // Horizontal grid lines at ±½scale and ±scale
+  ctx.strokeStyle = '#151530'; ctx.lineWidth = 1;
+  [-expTraceVMax, -expTraceVMax/2, 0, expTraceVMax/2, expTraceVMax].forEach(v_ => {
+    const y = toY(v_);
+    ctx.beginPath(); ctx.moveTo(PAD.l, y); ctx.lineTo(W - PAD.r, y); ctx.stroke();
+  });
+
+  // Zero line (more prominent)
+  ctx.strokeStyle = '#252550'; ctx.lineWidth = 1.5;
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath(); ctx.moveTo(PAD.l, toY(0)); ctx.lineTo(W - PAD.r, toY(0)); ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Voltage trace
+  ctx.strokeStyle = '#7eb8f7'; ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  t.forEach((ti, i) => {
+    if (i === 0) ctx.moveTo(toX(ti), toY(v[i]));
+    else         ctx.lineTo(toX(ti), toY(v[i]));
+  });
+  ctx.stroke();
+
+  // Axis labels
+  ctx.fillStyle = '#555'; ctx.font = '10px system-ui';
+  ctx.textAlign = 'right';
+  ctx.fillText('+' + expTraceVMax,           PAD.l - 3, PAD.t + 8);
+  ctx.fillText('0',                          PAD.l - 3, toY(0) + 4);
+  ctx.fillText('-' + expTraceVMax,           PAD.l - 3, H - PAD.b + 1);
+  ctx.fillStyle = '#444';
+  ctx.fillText('µV', PAD.l - 3, PAD.t + pH/2 + 4);
+  ctx.textAlign = 'left';
+  ctx.fillText(tMin.toFixed(0) + 's', PAD.l, H - 3);
+  ctx.textAlign = 'right';
+  ctx.fillText(tMax.toFixed(0) + 's', W - PAD.r, H - 3);
+}
+
+// Universal time readout shown in the prominent top time-bar — always visible,
+// regardless of whether anything is pinned (unlike the old per-trace label).
+function updateTimeReadout() {
+  const el = document.getElementById('exp-time-readout');
+  if (!el) return;
+  el.textContent = `${expTraceT.toFixed(0)}–${(expTraceT + 10).toFixed(0)} s` +
+    (expDuration ? `   /   ${(expDuration / 60).toFixed(1)} min total` : '');
+}
+
+// Re-fetches per-electrode RMS in a short window around the current universal
+// time and recolours the MEA + projected views — debounced so dragging the
+// slider doesn't flood the server with requests.
+function fetchWindowRms(t) {
+  if (!expBrwPath) return;
+  clearTimeout(_winRmsTimer);
+  _winRmsTimer = setTimeout(() => {
+    fetch(`/api/brw_window_rms?path=${encodeURIComponent(expBrwPath)}&t=${t}&window=2`)
+      .then(r => r.json())
+      .then(d => {
+        expWindowRms = d.rms_uv;
+        renderExpCanvas();
+        renderProjectedCanvas();
+      })
+      .catch(() => {});
+  }, 120);
+}
+
+function traceStep(delta) {
+  stopTimePlay();
+  expTraceT = Math.max(0, Math.min(expDuration - 10, expTraceT + delta));
+  document.getElementById('exp-time-slider').value = Math.round(expTraceT);
+  updateTimeReadout();
+  fetchWindowRms(expTraceT);
+  const ch = expPinnedCh ?? expHovCh;
+  if (ch !== null) loadAndDrawTrace(ch, expTraceT);
+}
+
+function expSliderMoved() {
+  stopTimePlay();   // manual scrub takes over from the auto-advance
+  expTraceT = parseFloat(document.getElementById('exp-time-slider').value);
+  updateTimeReadout();
+  fetchWindowRms(expTraceT);
+  const ch = expPinnedCh ?? expHovCh;
+  if (ch !== null) loadAndDrawTrace(ch, expTraceT);
+}
+
+// Advances the universal time by 60 simulated seconds every real second —
+// sweeps the whole ~hour-long recording in about a minute, giving a smooth
+// "play" animation of how electrode activity evolves over the experiment.
+function advanceTime() {
+  let next = expTraceT + 60;
+  if (next > expDuration - 10) next = 0;   // loop back to the start
+  expTraceT = next;
+  document.getElementById('exp-time-slider').value = Math.round(expTraceT);
+  updateTimeReadout();
+  fetchWindowRms(expTraceT);
+  const ch = expPinnedCh ?? expHovCh;
+  if (ch !== null) loadAndDrawTrace(ch, expTraceT);
+}
+
+function toggleTimePlay() {
+  if (expPlaying) { stopTimePlay(); return; }
+  if (!expBrwPath) return;
+  expPlaying = true;
+  document.getElementById('exp-play-btn').textContent = '⏸ Pause';
+  document.getElementById('exp-play-btn').classList.add('exp-play-active');
+  _playTimer = setInterval(advanceTime, 1000);
+}
+
+function stopTimePlay() {
+  if (_playTimer) { clearInterval(_playTimer); _playTimer = null; }
+  expPlaying = false;
+  const btn = document.getElementById('exp-play-btn');
+  if (btn) { btn.textContent = '▶ Play'; btn.classList.remove('exp-play-active'); }
+}
+
+// ── Spatial / Visium spot browsing ───────────────────────────────────────────
+
+async function loadExploreSpots(cloupePath) {
+  document.getElementById('exp-spot-detail').textContent = 'Loading spots…';
+  try {
+    let data;
+    if (wizardState.crossCloupeMode === 'merged') {
+      // Prefer the already-fetched merge result from confirmCloupeAlign() —
+      // refetch only if it's missing (e.g. the wizard state survived a reload).
+      data = _mergedCloupeSpotsCache || await fetch(
+        '/api/cloupe_merge_spots?a=' + encodeURIComponent(wizardState.cloupePathA) +
+        '&b=' + encodeURIComponent(wizardState.cloupePathB)
+      ).then(r => r.json());
+      _mergedCloupeSpotsCache = data;
+      expSpots         = data.spots;
+      expClusterColors = null;   // clustering is dropped entirely in two-capture mode
+      expClusterNames  = null;
+      expSpatialW = data.img_w;
+      expSpatialH = data.img_h;
+      expImgAPath = data.img_a_path; expImgBPath = data.img_b_path;
+      expImgAW = data.img_a_w; expImgAH = data.img_a_h;
+      expImgBW = data.img_b_w; expImgBH = data.img_b_h;
+      updateZSliceUI();
+      document.getElementById('exp-spot-detail').textContent =
+        `${_visibleSpotCount()} spots — captures aligned (fit ${(data.fit * 100).toFixed(0)}%) · ${data.n_genes_a + data.n_genes_b} genes total, no clustering`;
+    } else {
+      data = await fetch('/api/cloupe_spots?path=' + encodeURIComponent(cloupePath)).then(r => r.json());
+      expSpots         = data.spots;
+      expClusterColors = data.cluster_colors;
+      expClusterNames  = data.cluster_names;
+      expSpatialW = data.img_w;
+      expSpatialH = data.img_h;
+      updateZSliceUI();
+      document.getElementById('exp-spot-detail').textContent =
+        `${expSpots.length} spots · ${data.n_genes} genes`;
+    }
+    if (wizardState.spatialFlipX) expSpots.forEach(s => s.x = expSpatialW - s.x);
+    if (wizardState.spatialFlipY) expSpots.forEach(s => s.y = expSpatialH - s.y);
+    sizeSpatialCanvas();
+    renderSpatialCanvas();
+    renderClusterLegend();
+    if (_hasAnyLassoDrawn()) computeLassoSelections();
+  } catch (e) {
+    document.getElementById('exp-spot-detail').textContent = 'Error loading spots';
+  }
+}
+
+// Which .cloupe file a merged-mode spot's per-spot API calls (gene expr,
+// gene compare) should route to — 'a' for single-capture / non-merged mode too.
+function _spotCloupePath(spot) {
+  if (spot && spot.source === 'b') return wizardState.cloupePathB || expCloupePath;
+  return wizardState.cloupePathA || expCloupePath;
+}
+
+// Two-capture mode shows one capture's spots at a time (see the Z slider) —
+// everywhere spots are drawn, hover-tested, or lasso-tested must skip spots
+// belonging to the inactive slice, or a hidden capture's dots would still be
+// clickable/selectable underneath the visible one.
+function _spotVisible(spot) {
+  if (wizardState.crossCloupeMode !== 'merged') return true;
+  return spot.source === (expZSlice === 0 ? 'a' : 'b');
+}
+
+function _visibleSpotCount() {
+  if (!expSpots) return 0;
+  if (wizardState.crossCloupeMode !== 'merged') return expSpots.length;
+  return expSpots.reduce((n, s) => n + (_spotVisible(s) ? 1 : 0), 0);
+}
+
+// ── Z slider — switches which capture's spots are shown/interactive in
+// two-capture mode (see _spotVisible()). Only capture A/B exist today, so
+// it's a two-stop slider, but framed as a Z axis so it reads naturally if
+// more captures/slices are supported later.
+
+function updateZSliceUI() {
+  const ctrl   = document.getElementById('exp-zslice-controls');
+  const merged = wizardState.crossCloupeMode === 'merged';
+  ctrl.style.display = merged ? 'inline-flex' : 'none';
+  if (!merged) {
+    // Single-capture experiment (or a previous merged one left this stale
+    // from an earlier session) — plain "Spatial" is correct with only one.
+    document.getElementById('exp-spatial-panel-label').textContent = 'Spatial — Visium Spots';
+    return;
+  }
+  expZSlice = 0;
+  document.getElementById('exp-zslice-slider').value = 0;
+  _updateZSliceLabel();
+  updateSpatialPanelImage();
+}
+
+function _updateZSliceLabel() {
+  const label = document.getElementById('exp-zslice-label');
+  const path  = expZSlice === 0 ? wizardState.cloupePathA : wizardState.cloupePathB;
+  const name  = path ? path.split('/').pop().replace(/\.cloupe$/i, '') : '';
+  label.textContent = (expZSlice === 0 ? 'Capture A' : 'Capture B') + (name ? ` — ${name}` : '');
+}
+
+// The Spatial side panel's own reference photo follows the Z slider in merged
+// (two-capture) mode — capture A's native tiff+coords at Z=0, capture B's own
+// native tiff+coords at Z=1 — rather than always showing capture A's photo
+// under capture B's warped-into-A spot positions. See _spatialPanelDims() and
+// spotToCanvas()'s use of x_native/y_native for the matching coordinate side
+// of this. No-op outside merged mode — that panel already shows the single
+// selected Spatial image, unaffected.
+function updateSpatialPanelImage() {
+  if (wizardState.crossCloupeMode !== 'merged') return;
+  const spImg = document.getElementById('exp-spatial-img');
+  const path  = expZSlice === 0 ? expImgAPath : expImgBPath;
+  if (path) {
+    spImg.src = _imgUrl(path, false, false);
+    spImg.style.display = '';
+  }
+  document.getElementById('exp-spatial-panel-label').textContent =
+    (expZSlice === 0 ? 'Spatial - Capture A' : 'Spatial - Capture B') + ' — Visium Spots';
+  sizeSpatialCanvas();
+  renderSpatialCanvas();
+}
+
+function onZSliceChange() {
+  expZSlice = parseInt(document.getElementById('exp-zslice-slider').value, 10);
+  _updateZSliceLabel();
+  updateSpatialPanelImage();
+
+  // Deselect/unhover anything that belonged to the slice we just hid — its
+  // dot is no longer drawn or hit-testable, so it shouldn't stay "pinned".
+  if (expPinnedSpot !== null && !_spotVisible(expSpots[expPinnedSpot])) {
+    expPinnedSpot = null;
+    clearGeneChart();
+    updateDetailVisibility();
+  }
+  if (expHovSpot !== null && !_spotVisible(expSpots[expHovSpot])) expHovSpot = null;
+
+  if (expPinnedSpot === null) {
+    document.getElementById('exp-spot-detail').textContent = `${_visibleSpotCount()} spots — hover to explore`;
+  }
+
+  renderProjectedCanvas();
+  renderSpatialCanvas();
+  if (_hasAnyLassoDrawn()) computeLassoSelections();
+}
+
+function sizeSpatialCanvas() {
+  const wrap = document.getElementById('exp-spatial-wrap');
+  const c    = document.getElementById('exp-spatial-canvas');
+  c.width  = wrap.clientWidth  || 500;
+  c.height = wrap.clientHeight || 500;
+}
+
+// Keep spatial canvas in sync with wrap size (gene panel opening changes layout)
+_onExploreDomReady(() =>
+  new ResizeObserver(() => { sizeSpatialCanvas(); renderSpatialCanvas(); })
+    .observe(document.getElementById('exp-spatial-wrap')));
+
+// Dimensions the Spatial side panel draws against — capture A/B's own native
+// tiff size when merged (following the Z slider), else the single selected
+// Spatial image's size (expSpatialW/H — also the shared/warped frame extent
+// used by the projected overlay, unaffected by any of this).
+function _spatialPanelDims() {
+  if (wizardState.crossCloupeMode === 'merged') {
+    return expZSlice === 0 ? [expImgAW, expImgAH] : [expImgBW, expImgBH];
+  }
+  return [expSpatialW, expSpatialH];
+}
+
+function getSpatialDrawParams() {
+  const c  = document.getElementById('exp-spatial-canvas');
+  const W  = c.width, H = c.height;
+  const [pw, ph] = _spatialPanelDims();
+  const sc = Math.min(W / pw, H / ph);
+  const dw = pw * sc, dh = ph * sc;
+  return { drawX: (W - dw) / 2, drawY: (H - dh) / 2, sc };
+}
+
+function spotToCanvas(spot, sdp) {
+  // Capture B's spots carry both the shared/warped-into-A frame (x/y, used by
+  // the projected overlay) and their own native coords (x_native/y_native) —
+  // the Spatial side panel shows capture B's own photo when Z-sliced to it,
+  // so it needs the native coordinates to land in the right place on it.
+  // Plain {x,y} objects (e.g. mask-outline points) have no .source and fall
+  // through to the plain x/y branch unchanged.
+  const useNative = wizardState.crossCloupeMode === 'merged' && spot.source === 'b';
+  const x = useNative ? spot.x_native : spot.x;
+  const y = useNative ? spot.y_native : spot.y;
+  return { x: sdp.drawX + x * sdp.sc, y: sdp.drawY + y * sdp.sc };
+}
+
+// Loupe Browser "Graph-based" cluster color, as 'r,g,b' — gray for unassigned (-1).
+// Two-capture ('merged') mode drops clustering entirely (each capture's Graph-based
+// run has its own unrelated cluster-id space) — dots there get a flat per-slice
+// color instead, matching the Z slider's A/B accent colors.
+function clusterRgb(spot) {
+  if (wizardState.crossCloupeMode === 'merged') {
+    return spot.source === 'b' ? '180,140,240' : '255,160,40';
+  }
+  const c = expClusterColors?.[spot.cluster];
+  return c ? `${c[0]},${c[1]},${c[2]}` : '130,130,130';
+}
+
+function renderClusterLegend() {
+  const el = document.getElementById('exp-cluster-legend');
+  if (wizardState.crossCloupeMode === 'merged' || !expClusterColors || !expClusterNames) { el.innerHTML = ''; return; }
+  el.innerHTML = expClusterNames.map((name, i) => {
+    const c = expClusterColors[i];
+    return `<span class="exp-legend-item">
+      <span class="exp-legend-swatch" style="background:rgb(${c[0]},${c[1]},${c[2]})"></span>${name}
+    </span>`;
+  }).join('');
+}
+
+function renderSpatialCanvas() {
+  const c   = document.getElementById('exp-spatial-canvas');
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, c.width, c.height);
+
+  const sdp = getSpatialDrawParams();
+
+  // Mask outline (Spatial, in expSpots'/expSpatialW,H pixel coordinates) — this
+  // was computed against capture A's tissue mask (for MEA alignment), so only
+  // draw it while the panel is actually showing capture A's frame; it doesn't
+  // apply to capture B's own native photo.
+  const onCaptureBNative = wizardState.crossCloupeMode === 'merged' && expZSlice === 1;
+  if (expShowOutlines && expOutlines && expOutlines.spatial && !onCaptureBNative) {
+    ctx.beginPath();
+    expOutlines.spatial.forEach(([wx, wy], i) => {
+      const p = spotToCanvas({ x: wx, y: wy }, sdp);
+      if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+    });
+    ctx.closePath();
+    ctx.strokeStyle = '#ffa028';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  if (!expSpots) return;
+
+  const spotR = Math.max(0.8, sdp.sc * 2.5);
+
+  for (let i = 0; i < expSpots.length; i++) {
+    const s = expSpots[i];
+    if (!_spotVisible(s)) continue;
+    const p      = spotToCanvas(s, sdp);
+    const pinned = expPinnedSpot === i;
+    const hov    = expHovSpot === i;
+    const rgb    = clusterRgb(s);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, pinned ? spotR * 2.5 : hov ? spotR * 2 : spotR, 0, Math.PI * 2);
+    ctx.fillStyle   = `rgba(${rgb},${pinned || hov ? 0.95 : 0.55})`;
+    ctx.strokeStyle = pinned || hov ? '#fff' : `rgba(${rgb},0.9)`;
+    ctx.lineWidth   = pinned ? 2 : 0.8;
+    ctx.fill();
+    ctx.stroke();
+  }
+}
+
+function clearSpatialCanvas() {
+  const c = document.getElementById('exp-spatial-canvas');
+  c.getContext('2d').clearRect(0, 0, c.width, c.height);
+}
+
+// ── Projected canvas (electrodes + spots in Spatial coordinate space) ────────
+
+function sizeProjectedCanvas() {
+  const wrap = document.getElementById('exp-projected-wrap');
+  const c    = document.getElementById('exp-projected-canvas');
+  c.width  = wrap.clientWidth  || 800;
+  c.height = wrap.clientHeight || 200;
+}
+
+_onExploreDomReady(() =>
+  new ResizeObserver(() => { sizeProjectedCanvas(); renderProjectedCanvas(); })
+    .observe(document.getElementById('exp-projected-wrap')));
+
+function _projBaseSc() {
+  const c = document.getElementById('exp-projected-canvas');
+  return Math.min(c.width / expSpatialW, c.height / expSpatialH);
+}
+
+function worldToProj(wx, wy) {
+  const c  = document.getElementById('exp-projected-canvas');
+  const sc = _projBaseSc() * expProjZoom;
+  return {
+    cx: c.width  / 2 + expProjPanX + (wx - expSpatialW / 2) * sc,
+    cy: c.height / 2 + expProjPanY + (wy - expSpatialH / 2) * sc,
+  };
+}
+
+function projToWorld(cx, cy) {
+  const c  = document.getElementById('exp-projected-canvas');
+  const sc = _projBaseSc() * expProjZoom;
+  return {
+    wx: (cx - c.width  / 2 - expProjPanX) / sc + expSpatialW / 2,
+    wy: (cy - c.height / 2 - expProjPanY) / sc + expSpatialH / 2,
+  };
+}
+
+function renderProjectedCanvas() {
+  const c   = document.getElementById('exp-projected-canvas');
+  const ctx = c.getContext('2d');
+  const W   = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#07071a';
+  ctx.fillRect(0, 0, W, H);
+
+  const sc      = _projBaseSc() * expProjZoom;
+  const spotR   = Math.max(1.5, 10 * sc);   // 10 world-px indicator dot
+  const elecSz  = Math.max(1.5, 7 * sc);
+
+  // User-imported background image — drawn first so the dot map sits on top.
+  // Default placement fits the image within the Spatial world extent, then
+  // the user's scale/rotate/position adjustments layer on top of that.
+  if (expBgImg) {
+    const baseFit = Math.min(expSpatialW / expBgNaturalW, expSpatialH / expBgNaturalH);
+    const s = sc * baseFit * expBgScale;
+    const p = worldToProj(expSpatialW / 2 + expBgOffsetX, expSpatialH / 2 + expBgOffsetY);
+    ctx.save();
+    ctx.translate(p.cx, p.cy);
+    ctx.rotate(expBgRotDeg * Math.PI / 180);
+    ctx.scale(s * (expBgFlipX ? -1 : 1), s * (expBgFlipY ? -1 : 1));
+    ctx.globalAlpha = expBgOpacity;
+    ctx.drawImage(expBgImg, -expBgNaturalW / 2, -expBgNaturalH / 2, expBgNaturalW, expBgNaturalH);
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  // Faint world-extent border
+  const tl = worldToProj(0, 0), br = worldToProj(expSpatialW, expSpatialH);
+  ctx.strokeStyle = '#1a1a35'; ctx.lineWidth = 1;
+  ctx.strokeRect(tl.cx, tl.cy, br.cx - tl.cx, br.cy - tl.cy);
+
+  // Tissue mask outlines (toggleable)
+  if (expShowOutlines && expOutlines) {
+    const _drawOutline = (poly, color) => {
+      if (!poly || poly.length < 2) return;
+      ctx.beginPath();
+      poly.forEach(([wx, wy], i) => {
+        const p = worldToProj(wx, wy);
+        if (i === 0) ctx.moveTo(p.cx, p.cy); else ctx.lineTo(p.cx, p.cy);
+      });
+      ctx.closePath();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    };
+    _drawOutline(expOutlines.spatial, '#ffa028');
+    _drawOutline(expOutlines.mea, '#7eb8f7');
+  }
+
+  // Visium spots
+  if (expSpots) {
+    for (let i = 0; i < expSpots.length; i++) {
+      const s = expSpots[i];
+      if (!_spotVisible(s)) continue;
+      const p      = worldToProj(s.x, s.y);
+      const pinned = expPinnedSpot === i;
+      const hov    = expHovSpot   === i;
+      const rgb    = clusterRgb(s);
+      ctx.beginPath();
+      ctx.arc(p.cx, p.cy, pinned ? spotR * 2 : hov ? spotR * 1.6 : spotR, 0, Math.PI * 2);
+      ctx.fillStyle   = `rgba(${rgb},${pinned || hov ? 0.95 : 0.5})`;
+      ctx.strokeStyle = pinned || hov ? '#fff' : `rgba(${rgb},0.8)`;
+      ctx.lineWidth   = pinned ? 1.5 : 0.6;
+      ctx.fill(); ctx.stroke();
+    }
+  }
+
+  // MEA electrodes (squares, viridis by RMS)
+  if (expElecSp) {
+    for (const e of expElecSp) {
+      const p      = worldToProj(e.x_sp, e.y_sp);
+      const act    = expWindowRms ? expWindowRms[e.ch_idx] : e.rms_uv;
+      const t      = act / expMaxRms;
+      const pinned = expPinnedCh === e.ch_idx;
+      const hov    = expHovCh   === e.ch_idx;
+      const sz     = pinned ? elecSz * 1.8 : hov ? elecSz * 1.5 : elecSz;
+      ctx.fillStyle   = viridis(t);
+      ctx.strokeStyle = pinned || hov ? '#fff' : 'rgba(255,255,255,0.45)';
+      ctx.lineWidth   = pinned ? 1.5 : 0.6;
+      ctx.globalAlpha = pinned || hov ? 1.0 : 0.9;
+      ctx.fillRect(p.cx - sz, p.cy - sz, sz * 2, sz * 2);
+      ctx.strokeRect(p.cx - sz, p.cy - sz, sz * 2, sz * 2);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+
+  // Lasso polygon overlays
+  function _drawLassoPoly(poly, stroke, fill, closed) {
+    if (!poly || poly.length < 2) return;
+    ctx.beginPath();
+    poly.forEach((pt, i) => {
+      const p = worldToProj(pt.wx, pt.wy);
+      if (i === 0) ctx.moveTo(p.cx, p.cy); else ctx.lineTo(p.cx, p.cy);
+    });
+    if (closed) { ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); }
+    ctx.strokeStyle = stroke; ctx.lineWidth = 1.8;
+    ctx.setLineDash([5, 4]); ctx.stroke(); ctx.setLineDash([]);
+  }
+  // Universe (blue) — draw first so Local appears on top
+  if (lassoRegions.uni.poly) _drawLassoPoly(lassoRegions.uni.poly, LASSO_REGION_COLORS.uni, 'rgba(68,136,221,0.12)', true);
+  // Local (gold)
+  if (lassoRegions.loc.poly) _drawLassoPoly(lassoRegions.loc.poly, LASSO_REGION_COLORS.loc, 'rgba(240,192,64,0.12)', true);
+  // A vs B (teal) — single loop, two-capture mode only
+  if (expLassoABPoly) _drawLassoPoly(expLassoABPoly, LASSO_REGION_COLORS.ab, 'rgba(94,234,212,0.12)', true);
+  // Zone A (pink) / Zone B (green) — independent, may overlap
+  if (lassoRegions.zoneA.poly) _drawLassoPoly(lassoRegions.zoneA.poly, LASSO_REGION_COLORS.zoneA, 'rgba(255,110,199,0.12)', true);
+  if (lassoRegions.zoneB.poly) _drawLassoPoly(lassoRegions.zoneB.poly, LASSO_REGION_COLORS.zoneB, 'rgba(160,229,72,0.12)', true);
+  // In-progress drawing stroke
+  if (_lassoDrawPath && _lassoDrawPath.length > 1) {
+    const col = LASSO_REGION_COLORS[expLassoTarget] || '#5eead4';
+    _drawLassoPoly(_lassoDrawPath, col, 'rgba(0,0,0,0)', false);
+  }
+
+  // Zoom hint
+  ctx.fillStyle = '#252545'; ctx.font = '10px system-ui'; ctx.textAlign = 'right';
+  ctx.fillText(`${expProjZoom.toFixed(1)}×  scroll=zoom  drag=pan`, W - 6, H - 5);
+}
+
+function projCanvasCoords(e) {
+  const c    = document.getElementById('exp-projected-canvas');
+  const rect = c.getBoundingClientRect();
+  return {
+    cx: (e.clientX - rect.left) * (c.width  / rect.width),
+    cy: (e.clientY - rect.top)  * (c.height / rect.height),
+  };
+}
+
+function onProjWheel(e) {
+  e.preventDefault();
+  const { cx, cy } = projCanvasCoords(e);
+  const { wx, wy } = projToWorld(cx, cy);
+  const factor = e.deltaY < 0 ? 1.25 : 1 / 1.25;
+  expProjZoom = Math.max(0.5, Math.min(30, expProjZoom * factor));
+  const sc = _projBaseSc() * expProjZoom;
+  const c  = document.getElementById('exp-projected-canvas');
+  expProjPanX = cx - c.width  / 2 - (wx - expSpatialW / 2) * sc;
+  expProjPanY = cy - c.height / 2 - (wy - expSpatialH / 2) * sc;
+  renderProjectedCanvas();
+}
+
+function onProjMouseDown(e) {
+  if (e.button !== 0) return;
+  if (expBgMoveMode && expBgImg) {
+    const { cx, cy } = projCanvasCoords(e);
+    _bgDragPrev = { cx, cy, offX: expBgOffsetX, offY: expBgOffsetY };
+    return;
+  }
+  if (expLassoTarget) {
+    const { cx, cy } = projCanvasCoords(e);
+    const { wx, wy } = projToWorld(cx, cy);
+    _lassoDragging = true;
+    _lassoDrawPath = [{ wx, wy }];
+    return;
+  }
+  _projDragPrev = { x: e.clientX, y: e.clientY, panX: expProjPanX, panY: expProjPanY };
+}
+
+function _finishLasso() {
+  _lassoDragging = false;
+  const path = _lassoDrawPath;
+  _lassoDrawPath = null;
+  if (path && path.length >= 3) {
+    if (expLassoTarget === 'ab') expLassoABPoly = path;
+    else if (lassoRegions[expLassoTarget]) lassoRegions[expLassoTarget].poly = path;
+    setLassoTarget(null);
+    computeLassoSelections();
+  } else {
+    renderProjectedCanvas();
+  }
+}
+
+function onProjMouseUp(e) {
+  _projDragPrev = null;
+  _bgDragPrev = null;
+  if (_lassoDragging) _finishLasso();
+}
+
+function _findNearestInProj(cx, cy, worldThresh) {
+  const { wx, wy } = projToWorld(cx, cy);
+  let bestElec = null, bestElecD = worldThresh;
+  if (expElecSp) {
+    for (const e of expElecSp) {
+      const d = Math.hypot(wx - e.x_sp, wy - e.y_sp);
+      if (d < bestElecD) { bestElec = e; bestElecD = d; }
+    }
+  }
+  let bestSpot = null, bestSpotD = worldThresh;
+  if (expSpots) {
+    for (let i = 0; i < expSpots.length; i++) {
+      if (!_spotVisible(expSpots[i])) continue;
+      const d = Math.hypot(wx - expSpots[i].x, wy - expSpots[i].y);
+      if (d < bestSpotD) { bestSpot = i; bestSpotD = d; }
+    }
+  }
+  // Prefer electrode if both close (electrodes are sparser and more valuable to pin)
+  return bestElecD <= bestSpotD ? { elec: bestElec, spot: null }
+                                : { elec: null, spot: bestSpot };
+}
+
+function onProjectedMove(e) {
+  if (_bgDragPrev) {
+    const { cx, cy } = projCanvasCoords(e);
+    const sc = _projBaseSc() * expProjZoom;
+    expBgOffsetX = _bgDragPrev.offX + (cx - _bgDragPrev.cx) / sc;
+    expBgOffsetY = _bgDragPrev.offY + (cy - _bgDragPrev.cy) / sc;
+    renderProjectedCanvas();
+    return;
+  }
+  if (_lassoDragging) {
+    const { cx, cy } = projCanvasCoords(e);
+    const { wx, wy } = projToWorld(cx, cy);
+    _lassoDrawPath.push({ wx, wy });
+    renderProjectedCanvas();
+    return;
+  }
+  if (_projDragPrev) {
+    expProjPanX = _projDragPrev.panX + (e.clientX - _projDragPrev.x);
+    expProjPanY = _projDragPrev.panY + (e.clientY - _projDragPrev.y);
+    renderProjectedCanvas();
+    return;
+  }
+  if (expMode !== 'inspect') return;
+  const { cx, cy } = projCanvasCoords(e);
+  const sc = _projBaseSc() * expProjZoom;
+  const { elec, spot } = _findNearestInProj(cx, cy, 60 / sc);
+  const newCh   = elec ? elec.ch_idx : null;
+  const newSpot = spot;
+  if (newCh !== expHovCh || newSpot !== expHovSpot) {
+    expHovCh   = newCh;
+    expHovSpot = newSpot;
+    renderExpCanvas(); renderProjectedCanvas(); renderSpatialCanvas();
+    if (elec && expPinnedCh === null) showElecInfo(elec);
+    if (spot !== null && expPinnedSpot === null) showSpotInfo(spot);
+  }
+}
+
+function onProjectedLeave() {
+  _projDragPrev = null;
+  _bgDragPrev = null;
+  if (_lassoDragging) _finishLasso();
+  if (expMode === 'inspect' && (expHovCh !== null || expHovSpot !== null)) {
+    expHovCh = null; expHovSpot = null;
+    renderExpCanvas(); renderProjectedCanvas(); renderSpatialCanvas();
+  }
+  if (expMode === 'inspect' && expPinnedCh === null)
+    document.getElementById('exp-elec-detail').textContent = '—';
+}
+
+function onProjectedClick(e) {
+  if (expMode !== 'inspect') return;
+  if (_projDragPrev) return;
+  const { cx, cy } = projCanvasCoords(e);
+  const sc = _projBaseSc() * expProjZoom;
+  const { elec, spot } = _findNearestInProj(cx, cy, 60 / sc);
+  if (elec) {
+    pinElectrode(elec);
+  } else if (spot !== null) {
+    pinSpot(spot);
+  } else {
+    expPinnedCh = null; expPinnedSpot = null;
+    renderExpCanvas(); renderProjectedCanvas(); renderSpatialCanvas();
+    document.getElementById('exp-elec-detail').textContent = '—';
+    document.getElementById('exp-spot-detail').textContent =
+      expSpots ? `${_visibleSpotCount()} spots — hover to explore` : '—';
+    clearGeneChart(); clearTraceChart();
+    updateDetailVisibility();
+  }
+}
+
+// ── Background image (optional reference layer) ──────────────────────────────
+
+function toggleBgPanel() {
+  document.getElementById('bg-panel').classList.toggle('open');
+}
+
+async function loadBgImageList() {
+  const sel = document.getElementById('bg-img-select');
+  sel.innerHTML = '<option value="">None</option>';
+  if (!wizardState.expName) return;
+  try {
+    const files = await fetch('/api/experiment_images?exp=' + encodeURIComponent(wizardState.expName))
+      .then(r => r.json());
+    files.forEach(p => {
+      const o = document.createElement('option');
+      o.value = p;
+      // Drop the leading "<experiment>/" segment — it's redundant in a per-experiment list.
+      o.textContent = p.split('/').slice(1).join('/') || p;
+      sel.appendChild(o);
+    });
+  } catch (e) {
+    // Background image list is a convenience, not critical — fail quietly.
+  }
+}
+
+function onBgImgSelect() {
+  const path = document.getElementById('bg-img-select').value;
+  expBgSrc = path || null;
+  expBgImg = null;
+  resetBgTransform(false);
+  if (!path) { renderProjectedCanvas(); return; }
+  const img = new Image();
+  img.onload = () => {
+    expBgImg      = img;
+    expBgNaturalW = img.naturalWidth;
+    expBgNaturalH = img.naturalHeight;
+    renderProjectedCanvas();
+  };
+  img.src = '/img?path=' + encodeURIComponent(path);
+}
+
+function onBgTransformChange() {
+  expBgScale   = parseFloat(document.getElementById('bg-scale').value);
+  expBgRotDeg  = parseFloat(document.getElementById('bg-rot').value);
+  expBgOpacity = parseFloat(document.getElementById('bg-opacity').value);
+  expBgFlipX   = document.getElementById('bg-flip-x').checked;
+  expBgFlipY   = document.getElementById('bg-flip-y').checked;
+  document.getElementById('bg-scale-val').textContent   = expBgScale.toFixed(2) + '×';
+  document.getElementById('bg-rot-val').textContent     = expBgRotDeg.toFixed(0) + '°';
+  document.getElementById('bg-opacity-val').textContent = Math.round(expBgOpacity * 100) + '%';
+  renderProjectedCanvas();
+}
+
+function onBgMoveModeChange() {
+  expBgMoveMode = document.getElementById('bg-move-mode').checked;
+  document.getElementById('exp-projected-canvas').classList.toggle('bg-move-mode', expBgMoveMode);
+}
+
+function resetBgTransform(doRender = true) {
+  expBgScale = 1; expBgRotDeg = 0; expBgOpacity = 0.6;
+  expBgOffsetX = 0; expBgOffsetY = 0;
+  expBgFlipX = false; expBgFlipY = false;
+  const scaleEl = document.getElementById('bg-scale'), rotEl = document.getElementById('bg-rot'),
+        opEl    = document.getElementById('bg-opacity'),
+        flipXEl = document.getElementById('bg-flip-x'), flipYEl = document.getElementById('bg-flip-y');
+  if (scaleEl) scaleEl.value = '1';
+  if (rotEl)   rotEl.value   = '0';
+  if (opEl)    opEl.value    = '0.6';
+  if (flipXEl) flipXEl.checked = false;
+  if (flipYEl) flipYEl.checked = false;
+  const scaleVal = document.getElementById('bg-scale-val'), rotVal = document.getElementById('bg-rot-val'),
+        opVal    = document.getElementById('bg-opacity-val');
+  if (scaleVal) scaleVal.textContent = '1.00×';
+  if (rotVal)   rotVal.textContent   = '0°';
+  if (opVal)    opVal.textContent    = '60%';
+  if (doRender) renderProjectedCanvas();
+}
+
+// ── Lasso tool ───────────────────────────────────────────────────────────────
+
+// Which draw buttons a given lassoMode uses — drives both button visibility
+// and the empty-state hint text below.
+const LASSO_MODE_TARGETS = { subset: ['uni', 'loc'], slice: ['ab'], zone: ['zoneA', 'zoneB'] };
+const ALL_LASSO_TARGETS  = ['uni', 'loc', 'ab', 'zoneA', 'zoneB'];
+// Single source of truth for each region's stroke color — used both for
+// drawing completed polygons and for the in-progress draw stroke, which
+// used to duplicate these hex values in a second, separate map.
+const LASSO_REGION_COLORS = { uni: '#4488dd', loc: '#f0c040', ab: '#5eead4', zoneA: '#ff6ec7', zoneB: '#a0e548' };
+
+function _lassoSliceAvailable() { return wizardState.crossCloupeMode === 'merged'; }
+
+// Single source of truth for which draw buttons + mode-select options are
+// enabled, called whenever expMode or lassoMode changes (or the underlying
+// two-capture availability does, e.g. after Step 1.5b completes).
+function _syncLassoControls() {
+  const inLasso = expMode === 'lasso';
+  const sel = document.getElementById('lasso-mode-select');
+  if (sel) {
+    sel.style.display = inLasso ? '' : 'none';
+    const sliceOpt = sel.querySelector('option[value="slice"]');
+    if (sliceOpt) sliceOpt.disabled = !_lassoSliceAvailable();
+    if (lassoMode === 'slice' && !_lassoSliceAvailable()) lassoMode = 'subset';
+    sel.value = lassoMode;
+  }
+  const active = inLasso ? (LASSO_MODE_TARGETS[lassoMode] || []) : [];
+  ALL_LASSO_TARGETS.forEach(k => {
+    const b = document.getElementById(`lasso-btn-${k}`);
+    if (b) b.style.display = active.includes(k) ? '' : 'none';
+  });
+  const clearBtn = document.getElementById('lasso-btn-clear');
+  if (clearBtn) clearBtn.style.display = inLasso ? '' : 'none';
+  document.getElementById('lasso-empty').innerHTML = _lassoEmptyHint();
+}
+
+function _lassoEmptyHint() {
+  if (lassoMode === 'slice') {
+    return _lassoSliceAvailable()
+      ? `Draw a single <strong style="color:#5eead4">A vs B</strong> loop to compare that region between the two captures.`
+      : `Slice vs Slice requires a two-capture (aligned) experiment.`;
+  }
+  if (lassoMode === 'zone') {
+    return `Draw <strong style="color:#ff6ec7">Zone A</strong> and <strong style="color:#a0e548">Zone B</strong> anywhere on the overlay to compare them — regions may overlap or be entirely separate.`;
+  }
+  return `Draw <strong style="color:#4488dd">Universe</strong> then <strong style="color:#f0c040">Local</strong> on the overlay to compare regions. Local is auto-clipped to Universe.`;
+}
+
+function setLassoMode(m) {
+  if (!LASSO_MODE_TARGETS[m] || m === lassoMode) return;
+  clearLasso();
+  lassoMode = m;
+  _syncLassoControls();
+}
+
+function setExpMode(m) {
+  expMode = m;
+  const btn = document.getElementById('exp-mode-btn');
+  if (btn) { btn.textContent = m === 'lasso' ? '🔍 Inspect' : '✏ Lasso'; }
+  document.getElementById('exp-projected-panel')
+    .classList.toggle('lasso-mode-active', m === 'lasso');
+  _syncLassoControls();
+  if (m === 'inspect') {
+    // Exit any active draw, clear draw path
+    expLassoTarget = null; _lassoDrawPath = null; _lassoDragging = false;
+    document.getElementById('exp-projected-canvas').classList.remove('lasso-mode');
+    ALL_LASSO_TARGETS.forEach(k => {
+      const b = document.getElementById(`lasso-btn-${k}`);
+      if (b) b.classList.remove('active');
+    });
+  } else {
+    // Entering lasso mode — clear hover immediately
+    if (expHovCh !== null || expHovSpot !== null) {
+      expHovCh = null; expHovSpot = null;
+      renderExpCanvas(); renderProjectedCanvas(); renderSpatialCanvas();
+    }
+  }
+}
+
+function toggleExpMode() { setExpMode(expMode === 'inspect' ? 'lasso' : 'inspect'); }
+
+function toggleMaskOutlines() {
+  expShowOutlines = document.getElementById('exp-outlines-toggle').checked;
+  document.getElementById('exp-outlines-legend').style.display = expShowOutlines ? 'inline-flex' : 'none';
+  renderProjectedCanvas();
+  renderExpCanvas();
+  renderSpatialCanvas();
+}
+
+function setLassoTarget(t) {
+  if (expMode !== 'lasso') return;
+  expLassoTarget = t;
+  ALL_LASSO_TARGETS.forEach(k => {
+    const b = document.getElementById(`lasso-btn-${k}`);
+    if (b) b.classList.toggle('active', t === k);
+  });
+  document.getElementById('exp-projected-canvas').classList.toggle('lasso-mode', t !== null);
+  _projDragPrev = null;
+}
+
+function toggleLassoTarget(t) {
+  if (expMode !== 'lasso') return;
+  if (expLassoTarget === t) {
+    if (t === 'ab') { expLassoABPoly = null; expLassoABSpotsA = null; expLassoABSpotsB = null; }
+    else if (lassoRegions[t]) { lassoRegions[t].poly = null; lassoRegions[t].spots = null; lassoRegions[t].elecs = null; }
+    _lassoClipWarning = null; _lassoSizeWarning = null;
+    _lassoDrawPath = null; _lassoDragging = false;
+    renderProjectedCanvas(); renderLassoSidebar();
+  } else {
+    setLassoTarget(t);
+  }
+}
+
+function pointInPolygonWorld(px, py, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].wx, yi = poly[i].wy;
+    const xj = poly[j].wx, yj = poly[j].wy;
+    if (((yi > py) !== (yj > py)) &&
+        (px < (xj - xi) * (py - yi) / (yj - yi) + xi))
+      inside = !inside;
+  }
+  return inside;
+}
+
+// Whether any lasso region (either shape — see lassoRegions above) currently
+// has a drawn polygon — used to decide whether spot-data-reload events
+// (Z-slice change, spots re-fetched) need to trigger a recompute.
+function _hasAnyLassoDrawn() {
+  return Object.values(lassoRegions).some(r => r.poly) || !!expLassoABPoly;
+}
+
+function computeLassoSelections() {
+  function spotsInPoly(poly) {
+    if (!poly || poly.length < 3 || !expSpots) return null;
+    const r = [];
+    for (let i = 0; i < expSpots.length; i++)
+      if (_spotVisible(expSpots[i]) && pointInPolygonWorld(expSpots[i].x, expSpots[i].y, poly)) r.push(i);
+    return r;
+  }
+  function elecsInPoly(poly) {
+    if (!poly || poly.length < 3 || !expElecSp) return null;
+    return expElecSp.filter(e => pointInPolygonWorld(e.x_sp, e.y_sp, poly));
+  }
+  // "A vs B" mode: one loop, split by source rather than by Universe/Local —
+  // deliberately ignores the Z slider (_spotVisible) since the whole point is
+  // to see both captures' spots in this region at once, regardless of which
+  // one is currently the visible/interactive slice.
+  function spotsInPolyBySource(poly, src) {
+    if (!poly || poly.length < 3 || !expSpots) return null;
+    const r = [];
+    for (let i = 0; i < expSpots.length; i++)
+      if (expSpots[i].source === src && pointInPolygonWorld(expSpots[i].x, expSpots[i].y, poly)) r.push(i);
+    return r;
+  }
+
+  const uniSpots = spotsInPoly(lassoRegions.uni.poly);
+  let locSpots   = spotsInPoly(lassoRegions.loc.poly);
+
+  // Warn if Local is larger than Universe
+  let sizeWarning = null;
+  if (uniSpots && locSpots && locSpots.length > uniSpots.length)
+    sizeWarning = `Local (${locSpots.length}) is larger than Universe (${uniSpots.length})`;
+
+  // Clip Local to Universe, track how many were outside
+  let clipWarning = null;
+  if (uniSpots && locSpots) {
+    const uniSet = new Set(uniSpots);
+    const outside = locSpots.filter(i => !uniSet.has(i)).length;
+    if (outside > 0) clipWarning = outside;
+    locSpots = locSpots.filter(i => uniSet.has(i));
+  }
+  _lassoClipWarning = clipWarning;
+  _lassoSizeWarning = sizeWarning;
+
+  lassoRegions.uni.spots = uniSpots;
+  lassoRegions.loc.spots = locSpots;
+  lassoRegions.uni.elecs = elecsInPoly(lassoRegions.uni.poly);
+  lassoRegions.loc.elecs = elecsInPoly(lassoRegions.loc.poly);
+
+  if (wizardState.crossCloupeMode === 'merged') {
+    expLassoABSpotsA = spotsInPolyBySource(expLassoABPoly, 'a');
+    expLassoABSpotsB = spotsInPolyBySource(expLassoABPoly, 'b');
+  }
+
+  // Zone vs Zone: no containment assumption — both regions computed
+  // independently, no clipping and no "too big" warning.
+  lassoRegions.zoneA.spots = spotsInPoly(lassoRegions.zoneA.poly);
+  lassoRegions.zoneB.spots = spotsInPoly(lassoRegions.zoneB.poly);
+  lassoRegions.zoneA.elecs = elecsInPoly(lassoRegions.zoneA.poly);
+  lassoRegions.zoneB.elecs = elecsInPoly(lassoRegions.zoneB.poly);
+
+  renderProjectedCanvas();
+  renderLassoSidebar();
+}
+
+function clearLasso() {
+  for (const key of Object.keys(lassoRegions)) {
+    lassoRegions[key].poly = null; lassoRegions[key].spots = null; lassoRegions[key].elecs = null;
+  }
+  expLassoABPoly = null; expLassoABSpotsA = null; expLassoABSpotsB = null;
+  _lassoClipWarning = null; _lassoSizeWarning = null;
+  setLassoTarget(null);
+  renderProjectedCanvas();
+  renderLassoSidebar();
+}
+
+function _clusterBreakdown(spots, containerEl) {
+  if (!expCloupePath) {
+    containerEl.innerHTML = '<div class="lasso-no-data">no Visium data</div>';
+    return;
+  }
+  if (wizardState.crossCloupeMode === 'merged') {
+    containerEl.innerHTML = '<div class="lasso-no-data">no clustering in two-capture mode</div>';
+    return;
+  }
+  if (!spots?.length) {
+    containerEl.innerHTML = '<div class="lasso-no-data">no spots</div>';
+    return;
+  }
+  const counts = {};
+  for (const si of spots) { const cid = expSpots[si].cluster; counts[cid] = (counts[cid]||0)+1; }
+  const entries = Object.entries(counts).map(([cid,n])=>({cid:+cid,n})).sort((a,b)=>b.n-a.n);
+  const maxN = entries[0].n;
+  containerEl.innerHTML = entries.map(({cid, n}) => {
+    const c = expClusterColors?.[cid];
+    const rgb = c ? `${c[0]},${c[1]},${c[2]}` : '100,100,120';
+    const name = expClusterNames?.[cid] ?? `Cluster ${cid}`;
+    return `<div class="lasso-cluster-row">
+      <span class="exp-legend-swatch" style="background:rgb(${rgb})"></span>
+      <span class="lasso-cluster-name" title="${name}">${name}</span>
+      <span class="lasso-cluster-bar-track">
+        <span class="lasso-cluster-bar" style="width:${Math.round(n/maxN*100)}%;background:rgb(${rgb})"></span>
+      </span>
+      <span class="lasso-cluster-n">${n}</span>
+    </div>`;
+  }).join('');
+}
+
+// Shared by every lassoRegions entry's sidebar section (Universe/Local,
+// Zone A/Zone B) — "A vs B" doesn't use this since it's not in lassoRegions
+// (see the comment on lassoRegions' declaration).
+function _renderRegionCounts(region, countsEl, clustersEl) {
+  if (region.spots !== null)
+    countsEl.textContent = `${(region.elecs || []).length} elec · ${region.spots.length} spots`;
+  else
+    countsEl.textContent = region.poly ? 'computing…' : '—';
+  _clusterBreakdown(region.spots, clustersEl);
+}
+
+function renderLassoSidebar() {
+  const emptyEl   = document.getElementById('lasso-empty');
+  const summaryEl = document.getElementById('lasso-summary');
+  const abEl      = document.getElementById('lasso-ab-section');
+  const zoneEl    = document.getElementById('lasso-zone-section');
+  const hasRegions = lassoRegions.uni.poly || lassoRegions.loc.poly;
+  const hasAB      = !!expLassoABPoly;
+  const hasZone    = lassoRegions.zoneA.poly || lassoRegions.zoneB.poly;
+  emptyEl.style.display   = (hasRegions || hasAB || hasZone) ? 'none'  : '';
+  emptyEl.innerHTML       = _lassoEmptyHint();
+  summaryEl.style.display = hasRegions ? 'block' : 'none';
+  abEl.style.display      = hasAB ? 'block' : 'none';
+  zoneEl.style.display    = hasZone ? 'block' : 'none';
+
+  if (hasRegions) {
+    _renderRegionCounts(lassoRegions.uni, document.getElementById('lasso-uni-counts'), document.getElementById('lasso-uni-clusters'));
+    _renderRegionCounts(lassoRegions.loc, document.getElementById('lasso-loc-counts'), document.getElementById('lasso-loc-clusters'));
+
+    // Warnings
+    const warnEl = document.getElementById('lasso-clip-warning');
+    const clip = _lassoClipWarning, size = _lassoSizeWarning;
+    const msgs = [];
+    if (size) msgs.push(`⚠ ${size}`);
+    if (clip) msgs.push(`⚠ ${clip} spot${clip !== 1 ? 's' : ''} outside Universe — clipped`);
+    if (msgs.length && lassoRegions.loc.poly) {
+      warnEl.innerHTML = msgs.join('<br>');
+      warnEl.style.display = 'block';
+      msgs.forEach(m => showLassoToast(m.replace('⚠ ', '')));
+    } else {
+      warnEl.style.display = 'none';
+    }
+
+    fetchLassoComparison();
+  }
+
+  if (hasAB) {
+    const abCounts = document.getElementById('lasso-ab-counts');
+    if (expLassoABSpotsA !== null && expLassoABSpotsB !== null)
+      abCounts.textContent = `A: ${expLassoABSpotsA.length} · B: ${expLassoABSpotsB.length} spots`;
+    else abCounts.textContent = 'computing…';
+    fetchLassoABComparison();
+  }
+
+  if (hasZone) {
+    _renderRegionCounts(lassoRegions.zoneA, document.getElementById('lasso-zoneA-counts'), document.getElementById('lasso-zoneA-clusters'));
+    _renderRegionCounts(lassoRegions.zoneB, document.getElementById('lasso-zoneB-counts'), document.getElementById('lasso-zoneB-clusters'));
+    fetchLassoZoneComparison();
+  }
+}
+
+let _toastTimer = null;
+function showLassoToast(msg) {
+  const el = document.getElementById('lasso-toast');
+  el.textContent = msg;
+  el.classList.add('visible');
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => el.classList.remove('visible'), 4000);
+}
+
+function _lassoSetLoading(on, txt) {
+  const el = document.getElementById('lasso-loading');
+  if (!el) return;
+  el.classList.toggle('active', on);
+  if (txt) document.getElementById('lasso-loading-txt').textContent = txt;
+}
+
+// A lasso over a large tissue region can select hundreds of spots — a GET
+// query string that long overflows gunicorn's request-line size limit and
+// comes back as an HTML error page, which r.json() then fails to parse (surfaces
+// as a generic "error" status with no indication of the real cause). POST
+// puts the index lists in the body instead, which has no such limit.
+function _postJson(url, body) {
+  return fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).then(r => r.json());
+}
+
+// Subset comparison (Universe/Local) and Zone vs Zone share the exact same
+// shape — two independently-drawn regions within one capture, compared via
+// /api/cloupe_gene_compare (which doesn't know or care about containment
+// semantics, just computes fold-change between two spot-index sets) — so one
+// parameterized function serves both instead of two near-identical copies.
+// "Slice vs Slice" (ab) doesn't fit this shape (one loop split by source,
+// always cross-capture, different request params) and keeps its own
+// fetchLassoABComparison below.
+function fetchLassoRegionComparison(aKey, bKey, opts) {
+  const { canvasId, statusId, aLabel, bLabel, aColor, bColor, msgDrawBoth, msgDrawB, msgDrawAFirst } = opts;
+  const chartEl  = document.getElementById(canvasId);
+  const statusEl = document.getElementById(statusId);
+  const regionA = lassoRegions[aKey], regionB = lassoRegions[bKey];
+  _lassoSetLoading(false);
+  if (!expCloupePath) {
+    statusEl.textContent = 'no Visium data';
+    chartEl.getContext('2d').clearRect(0, 0, chartEl.width, chartEl.height);
+    return;
+  }
+  if (!regionA.spots?.length || !regionB.spots?.length) {
+    statusEl.textContent = regionA.poly && regionB.poly
+      ? msgDrawBoth
+      : regionA.poly ? msgDrawB : msgDrawAFirst;
+    chartEl.getContext('2d').clearRect(0, 0, chartEl.width, chartEl.height);
+    return;
+  }
+  statusEl.textContent = '';
+  _lassoSetLoading(true, `Comparing ${regionB.spots.length} vs ${regionA.spots.length} spots…`);
+  requestAnimationFrame(() => setTimeout(() => {
+    // The Z slider shows one capture's spots at a time in two-capture mode
+    // (see _spotVisible()), so a lasso selection is always single-source —
+    // route to whichever cloupe file is active, using each spot's own local
+    // index (src_idx) rather than its position in the merged array.
+    const path = wizardState.crossCloupeMode === 'merged'
+      ? (expZSlice === 0 ? wizardState.cloupePathA : wizardState.cloupePathB)
+      : expCloupePath;
+    const aIdxs = regionA.spots.map(i => expSpots[i].src_idx ?? i);
+    const bIdxs = regionB.spots.map(i => expSpots[i].src_idx ?? i);
+    _postJson('/api/cloupe_gene_compare', { path, uni: aIdxs.join(','), loc: bIdxs.join(','), n: 12 })
+      .then(d => { _lassoSetLoading(false); drawLassoCompareChart(d, { canvasId, statusId, aLabel, bLabel, aColor, bColor }); })
+      .catch(() => { _lassoSetLoading(false); statusEl.textContent = 'error'; });
+  }, 0));
+}
+
+function fetchLassoComparison() {
+  fetchLassoRegionComparison('uni', 'loc', {
+    canvasId: 'lasso-gene-chart', statusId: 'lasso-gene-status',
+    aLabel: 'Universe', bLabel: 'Local',
+    aColor: 'rgba(68,136,221,0.45)', bColor: 'rgba(240,192,64,0.85)',
+    msgDrawBoth: 'draw both regions over tissue', msgDrawB: 'draw Local region', msgDrawAFirst: 'draw Universe first',
+  });
+}
+
+// "A vs B" mode: one loop, split by source — Universe/Local-style enrichment
+// scoring but Universe = this region's spots in capture A, Local = the same
+// region's spots in capture B, via the multi-source backend endpoint (the
+// two sets come from different .cloupe files with unrelated gene indices).
+function fetchLassoABComparison() {
+  const chartEl  = document.getElementById('lasso-ab-gene-chart');
+  const statusEl = document.getElementById('lasso-ab-gene-status');
+  if (!expLassoABSpotsA?.length || !expLassoABSpotsB?.length) {
+    statusEl.textContent = expLassoABPoly
+      ? 'no spots from one (or both) captures in this loop'
+      : 'draw one loop over tissue';
+    chartEl.getContext('2d').clearRect(0, 0, chartEl.width, chartEl.height);
+    return;
+  }
+  statusEl.textContent = '';
+  _lassoSetLoading(true, `Comparing ${expLassoABSpotsA.length} (A) vs ${expLassoABSpotsB.length} (B) spots…`);
+  requestAnimationFrame(() => setTimeout(() => {
+    const aIdxs = expLassoABSpotsA.map(i => expSpots[i].src_idx);
+    const bIdxs = expLassoABSpotsB.map(i => expSpots[i].src_idx);
+    _postJson('/api/cloupe_gene_compare', {
+      path: wizardState.cloupePathA, uni: aIdxs.join(','), loc: '',
+      path_b: wizardState.cloupePathB, uni_b: '', loc_b: bIdxs.join(','), n: 12,
+    })
+      .then(d => {
+        _lassoSetLoading(false);
+        drawLassoCompareChart(d, {
+          canvasId: 'lasso-ab-gene-chart', statusId: 'lasso-ab-gene-status',
+          aLabel: 'Capture A', bLabel: 'Capture B',
+          aColor: 'rgba(255,160,40,0.55)', bColor: 'rgba(180,140,240,0.85)',
+        });
+      })
+      .catch(() => { _lassoSetLoading(false); statusEl.textContent = 'error'; });
+  }, 0));
+}
+
+// Zone vs Zone: same shared function as Subset comparison — see
+// fetchLassoRegionComparison. Just Zone A in the "aKey" slot and Zone B in
+// "bKey" so the chart reads "enriched in Zone B".
+function fetchLassoZoneComparison() {
+  fetchLassoRegionComparison('zoneA', 'zoneB', {
+    canvasId: 'lasso-zone-gene-chart', statusId: 'lasso-zone-gene-status',
+    aLabel: 'Zone A', bLabel: 'Zone B',
+    aColor: 'rgba(255,110,199,0.45)', bColor: 'rgba(160,229,72,0.85)',
+    msgDrawBoth: 'draw both zones over tissue', msgDrawB: 'draw Zone B', msgDrawAFirst: 'draw Zone A first',
+  });
+}
+
+// ── CSV export ────────────────────────────────────────────────────────────
+// Full (uncapped) differential-expression table for whichever comparison is
+// currently on screen — reuses the exact spot-index sets the sidebar chart
+// already computed, just routed to /api/cloupe_gene_compare_csv instead of
+// the JSON endpoint, so the download always matches what's drawn.
+
+// CSV downloads use the same POST-body approach as _postJson above (large
+// lasso selections would otherwise overflow a GET request line) — fetch the
+// CSV as a Blob, then trigger a save via an object URL rather than
+// navigating an <a href> to the endpoint directly (which would have to be a
+// GET to work as a plain link).
+function _downloadCsvViaPost(body, filename) {
+  fetch('/api/cloupe_gene_compare_csv', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+    .then(r => r.blob())
+    .then(blob => {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    })
+    .catch(() => showLassoToast('CSV export failed'));
+}
+
+// Shared by Subset comparison and Zone vs Zone's CSV export — see
+// fetchLassoRegionComparison for why "A vs B" (downloadLassoABCsv) doesn't
+// use this same helper.
+function downloadLassoRegionCsv(aKey, bKey, aLabel, bLabel, filename, emptyMsg) {
+  const regionA = lassoRegions[aKey], regionB = lassoRegions[bKey];
+  if (!regionA.spots?.length || !regionB.spots?.length) { showLassoToast(emptyMsg); return; }
+  const path = wizardState.crossCloupeMode === 'merged'
+    ? (expZSlice === 0 ? wizardState.cloupePathA : wizardState.cloupePathB)
+    : expCloupePath;
+  const aIdxs = regionA.spots.map(i => expSpots[i].src_idx ?? i);
+  const bIdxs = regionB.spots.map(i => expSpots[i].src_idx ?? i);
+  _downloadCsvViaPost(
+    { path, uni: aIdxs.join(','), loc: bIdxs.join(','), a_label: aLabel, b_label: bLabel },
+    filename);
+}
+
+function downloadLassoCsv() {
+  downloadLassoRegionCsv('uni', 'loc', 'Universe', 'Local', 'kairns_Local_vs_Universe.csv', 'draw both regions first');
+}
+
+function downloadLassoABCsv() {
+  if (!expLassoABSpotsA?.length || !expLassoABSpotsB?.length) { showLassoToast('draw a loop first'); return; }
+  const aIdxs = expLassoABSpotsA.map(i => expSpots[i].src_idx);
+  const bIdxs = expLassoABSpotsB.map(i => expSpots[i].src_idx);
+  _downloadCsvViaPost({
+    path: wizardState.cloupePathA, uni: aIdxs.join(','), loc: '',
+    path_b: wizardState.cloupePathB, uni_b: '', loc_b: bIdxs.join(','),
+    a_label: 'Capture_A', b_label: 'Capture_B',
+  }, 'kairns_Capture_B_vs_Capture_A.csv');
+}
+
+function downloadLassoZoneCsv() {
+  downloadLassoRegionCsv('zoneA', 'zoneB', 'Zone_A', 'Zone_B', 'kairns_Zone_B_vs_Zone_A.csv', 'draw both zones first');
+}
+
+// ── Session save / restore ────────────────────────────────────────────────
+// "Reproducibility" here means saving the *recipe* (which files, which
+// flips/method, which lasso regions, which view settings) rather than a
+// snapshot of computed data (masks, spot lists) — the segmentation and
+// alignment pipeline is deterministic given the same inputs, and both
+// /api/electrode_spatial_coords and /api/cloupe_merge_spots already
+// self-heal a cold cache (recompute + write back) on first use after this
+// session's cache-write-back fixes, so replaying the recipe through
+// startExploreStep() reproduces the exact same alignment without needing to
+// serialize any large binary state or survive a server restart.
+const SESSION_FILE_VERSION = 1;
+
+function serializeSessionState() {
+  return {
+    version: SESSION_FILE_VERSION,
+    savedAt: new Date().toISOString(),
+    wizardState: JSON.parse(JSON.stringify(wizardState)),
+    // Only meaningful (and only restorable) when alignMethod === 'manual' —
+    // the manual override is itself just 4 numbers fed through
+    // manual_alignment_from_canvas() server-side, so replaying it is exact.
+    manualAlign: wizardState.alignMethod === 'manual'
+      ? { angle: manualAlign.angle, scaleT1: manualAlign.scaleT1, canvasTx: manualAlign.canvasTx, canvasTy: manualAlign.canvasTy }
+      : null,
+    explore: {
+      zSlice: expZSlice,
+      showOutlines: expShowOutlines,
+      projZoom: expProjZoom, projPanX: expProjPanX, projPanY: expProjPanY,
+      background: {
+        src: expBgSrc, scale: expBgScale, rotDeg: expBgRotDeg, opacity: expBgOpacity,
+        offsetX: expBgOffsetX, offsetY: expBgOffsetY, flipX: expBgFlipX, flipY: expBgFlipY,
+      },
+      lassoMode,
+      // Every lassoRegions entry (uni/loc/zoneA/zoneB) is captured generically
+      // by this loop — a future two-independent-regions mode's polygon is
+      // included automatically, no new field to remember here. "ab" isn't in
+      // lassoRegions (see its declaration) so it's saved separately.
+      lasso: {
+        regions: Object.fromEntries(Object.entries(lassoRegions).map(([k, r]) => [k, r.poly])),
+        abPoly: expLassoABPoly,
+      },
+    },
+  };
+}
+
+function downloadSessionState() {
+  if (!wizardState.expName) { showLassoToast('nothing to save yet'); return; }
+  const state = serializeSessionState();
+  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+  const url  = URL.createObjectURL(blob);
+  const name = wizardState.expName.replace(/[^A-Za-z0-9_-]+/g, '_');
+  const ts   = state.savedAt.replace(/[:.]/g, '-');
+  const a = document.createElement('a');
+  a.href = url; a.download = `kairns_${name}_${ts}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showLassoToast('Session saved');
+}
+
+function loadSessionFile(input) {
+  const file = input.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      restoreSessionState(JSON.parse(reader.result));
+    } catch (e) {
+      alert('Could not read session file: ' + e.message);
+    }
+  };
+  reader.readAsText(file);
+  input.value = '';  // allow re-selecting the same file again later
+}
+
+// Bounded poll rather than a fixed delay — startExploreStep() kicks off
+// several uncoordinated async fetches (spots, BRW summary, electrode
+// projection) with no promise the caller can await, so we wait for their
+// result variables to actually be populated instead of guessing a duration.
+function _pollUntilReady(check, cb, timeoutMs = 20000, intervalMs = 250) {
+  const deadline = Date.now() + timeoutMs;
+  (function tick() {
+    if (check()) { cb(); return; }
+    if (Date.now() > deadline) { console.warn('Session restore: timed out waiting for data to load'); cb(); return; }
+    setTimeout(tick, intervalMs);
+  })();
+}
+
+function restoreSessionState(saved) {
+  if (!saved || saved.version !== SESSION_FILE_VERSION || !saved.wizardState) {
+    alert('Unrecognized or incompatible session file.');
+    return;
+  }
+  Object.assign(wizardState, saved.wizardState);
+
+  // Jump straight to the explore view, same DOM state restartWizard()
+  // produces in reverse — see startExploreStep()'s "#explore-view.active"
+  // CSS rule and the shared ".wizard-view.active" one for the other steps.
+  document.querySelectorAll('.wizard-view').forEach(el => el.classList.remove('active'));
+  document.getElementById('explore-view').classList.add('active');
+
+  startExploreStep();
+
+  _pollUntilReady(
+    () => expSpots !== null && (!wizardState.meaPath || expElecSp !== null),
+    () => _finishSessionRestore(saved),
+  );
+}
+
+function _finishSessionRestore(saved) {
+  const ex = saved.explore || {};
+
+  const afterAlign = () => {
+    if (wizardState.crossCloupeMode === 'merged' && ex.zSlice === 1) {
+      expZSlice = 1;
+      const slider = document.getElementById('exp-zslice-slider');
+      if (slider) slider.value = 1;
+      _updateZSliceLabel();
+      updateSpatialPanelImage();
+    }
+
+    expShowOutlines = !!ex.showOutlines;
+    const outlinesChk = document.getElementById('exp-outlines-toggle');
+    if (outlinesChk) outlinesChk.checked = expShowOutlines;
+    const outlinesLegend = document.getElementById('exp-outlines-legend');
+    if (outlinesLegend) outlinesLegend.style.display = expShowOutlines ? 'inline-flex' : 'none';
+
+    expProjZoom = ex.projZoom ?? 1;
+    expProjPanX = ex.projPanX ?? 0;
+    expProjPanY = ex.projPanY ?? 0;
+
+    _restoreBackgroundImage(ex.background);
+
+    lassoMode = ex.lassoMode || 'subset';
+    const lasso = ex.lasso || {};
+    const savedRegions = lasso.regions || {};
+    for (const key of Object.keys(lassoRegions)) {
+      lassoRegions[key].poly = savedRegions[key] || null;
+      lassoRegions[key].spots = null;
+      lassoRegions[key].elecs = null;
+    }
+    expLassoABPoly = lasso.abPoly || null;
+    computeLassoSelections();  // also renders projected canvas + lasso sidebar
+
+    renderExpCanvas();
+    renderSpatialCanvas();
+    showLassoToast('Session restored');
+  };
+
+  // Manual alignment is the one piece that isn't reproduced just by
+  // reloading the same files/flips — restore the 4 numbers into manualAlign
+  // (so _manualAlignQs() picks them up, and the Step 2 pipe-view slider UI
+  // would show the right values if the user goes back there) and re-fetch
+  // the electrode projection with them, since startExploreStep()'s own
+  // automatic fetch already ran with align_method=manual before manualAlign
+  // held these values and so came back algorithmic (snug) — see
+  // _manualAlignQs() for why this doesn't depend on a POST to
+  // /api/manual_alignment landing on the same gunicorn worker as this GET.
+  if (wizardState.alignMethod === 'manual' && saved.manualAlign && wizardState.meaPath && wizardState.spatialPath) {
+    const ma = saved.manualAlign;
+    manualAlign.angle = ma.angle; manualAlign.scaleT1 = ma.scaleT1;
+    manualAlign.canvasTx = ma.canvasTx; manualAlign.canvasTy = ma.canvasTy;
+    const flipQs = `&mea_flip_x=${wizardState.meaFlipX?'1':'0'}&mea_flip_y=${wizardState.meaFlipY?'1':'0'}` +
+                   `&spatial_flip_x=${wizardState.spatialFlipX?'1':'0'}&spatial_flip_y=${wizardState.spatialFlipY?'1':'0'}`;
+    fetch(`/api/electrode_spatial_coords?mea=${encodeURIComponent(wizardState.meaPath)}` +
+          `&spatial=${encodeURIComponent(wizardState.spatialPath)}` +
+          `&brw=${encodeURIComponent(wizardState.brwPath || '')}${flipQs}&align_method=manual${_manualAlignQs()}`)
+      .then(r => r.json())
+      .then(d => { expElecSp = d.electrodes; expOutlines = d.outlines || null; afterAlign(); })
+      .catch(afterAlign);
+  } else {
+    afterAlign();
+  }
+}
+
+// Restores background image + its transform in one atomic step — deliberately
+// doesn't call onBgImgSelect() (it forces the transform back to defaults) or
+// depend on the <select> already being populated (loadBgImageList() runs
+// async from startExploreStep() too, so its <option>s may not exist yet);
+// the picker/sliders are synced to match once they are, but that's cosmetic
+// and doesn't gate the actual image load/render below.
+function _restoreBackgroundImage(bg) {
+  expBgSrc = (bg && bg.src) || null;
+  expBgImg = null;
+  expBgScale   = bg?.scale   ?? 1;
+  expBgRotDeg  = bg?.rotDeg  ?? 0;
+  expBgOpacity = bg?.opacity ?? 0.6;
+  expBgOffsetX = bg?.offsetX ?? 0;
+  expBgOffsetY = bg?.offsetY ?? 0;
+  expBgFlipX   = !!bg?.flipX;
+  expBgFlipY   = !!bg?.flipY;
+
+  if (!expBgSrc) { renderProjectedCanvas(); return; }
+
+  const img = new Image();
+  img.onload = () => {
+    expBgImg = img;
+    expBgNaturalW = img.naturalWidth;
+    expBgNaturalH = img.naturalHeight;
+    renderProjectedCanvas();
+  };
+  img.src = '/img?path=' + encodeURIComponent(expBgSrc);
+
+  const deadline = Date.now() + 5000;
+  (function syncPicker() {
+    const sel = document.getElementById('bg-img-select');
+    const hasOption = sel && sel.querySelector(`option[value="${CSS.escape(expBgSrc)}"]`);
+    if (!hasOption && Date.now() < deadline) { setTimeout(syncPicker, 200); return; }
+    if (hasOption) sel.value = expBgSrc;
+    const scaleEl = document.getElementById('bg-scale'), rotEl = document.getElementById('bg-rot'),
+          opEl = document.getElementById('bg-opacity'),
+          flipXEl = document.getElementById('bg-flip-x'), flipYEl = document.getElementById('bg-flip-y');
+    if (scaleEl) scaleEl.value = expBgScale;
+    if (rotEl)   rotEl.value   = expBgRotDeg;
+    if (opEl)    opEl.value    = expBgOpacity;
+    if (flipXEl) flipXEl.checked = expBgFlipX;
+    if (flipYEl) flipYEl.checked = expBgFlipY;
+    const scaleVal = document.getElementById('bg-scale-val'), rotVal = document.getElementById('bg-rot-val'),
+          opVal = document.getElementById('bg-opacity-val');
+    if (scaleVal) scaleVal.textContent = expBgScale.toFixed(2) + '×';
+    if (rotVal)   rotVal.textContent   = expBgRotDeg.toFixed(0) + '°';
+    if (opVal)    opVal.textContent    = Math.round(expBgOpacity * 100) + '%';
+  })();
+}
+
+// opts lets the "A vs B" cross-capture comparison reuse this same drawing
+// routine into its own canvas/status elements with capture-labeled colors,
+// instead of the default Universe(blue)/Local(gold) same-capture styling.
+function drawLassoCompareChart(data, opts = {}) {
+  const {
+    canvasId = 'lasso-gene-chart', statusId = 'lasso-gene-status',
+    aLabel = 'Universe', bLabel = 'Local',
+    aColor = 'rgba(68,136,221,0.45)', bColor = 'rgba(240,192,64,0.85)',
+  } = opts;
+  const c      = document.getElementById(canvasId);
+  const status = document.getElementById(statusId);
+  const N = data.genes.length;
+  if (!N) { status.textContent = 'no differentially expressed genes'; c.getContext('2d').clearRect(0,0,c.width,c.height); return; }
+  status.textContent = `${bLabel} ${data.n_loc} vs ${aLabel} ${data.n_uni} spots`;
+  // n_pos leading rows are enriched toward bLabel, the rest toward aLabel
+  // (see _rank_both_tails in cloupe_reader.py) — both tails, not just one.
+  const nPos = data.n_pos ?? N;
+
+  const W = c.parentElement.clientWidth - 16 || 198;
+  const rowH = 22;
+  const AXIS_H = 16;  // bottom margin for the x-axis caption below the bars
+  c.width = W; c.height = N * rowH + AXIS_H;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#05050f'; ctx.fillRect(0, 0, W, N * rowH + AXIS_H);
+
+  const LABEL_W = 68, FOLD_W = 34;
+  const barW = W - LABEL_W - FOLD_W - 4;
+  const maxM = Math.max(...data.loc_means, ...data.uni_means, 0.001);
+
+  for (let i = 0; i < N; i++) {
+    const y = i * rowH;
+    const mid = y + rowH / 2;
+
+    // Gene label
+    ctx.fillStyle = '#666'; ctx.font = '10px system-ui'; ctx.textAlign = 'right';
+    const g = data.genes[i]; ctx.fillText(g.length > 10 ? g.slice(0,10) : g, LABEL_W - 4, mid + 4);
+
+    // "a" bar (thin top half)
+    const uf = Math.min(data.uni_means[i] / maxM, 1);
+    ctx.fillStyle = aColor;
+    ctx.fillRect(LABEL_W, y + 3, Math.round(barW * uf), rowH / 2 - 3);
+
+    // "b" bar (bottom half)
+    const lf = Math.min(data.loc_means[i] / maxM, 1);
+    ctx.fillStyle = bColor;
+    ctx.fillRect(LABEL_W, y + rowH / 2, Math.round(barW * lf), rowH / 2 - 2);
+
+    // Fold-change
+    ctx.fillStyle = '#aaa'; ctx.textAlign = 'left'; ctx.font = '9px system-ui';
+    ctx.fillText(`${data.enrichment[i]}×`, LABEL_W + barW + 4, mid + 4);
+  }
+
+  // Divider between the two tails — rows above are enriched toward bLabel
+  // (e.g. Local), rows below toward aLabel (e.g. Universe). Without this,
+  // the flip from "enriched in B" to "enriched in A" is only visible by
+  // reading which half-bar is longer on each row.
+  if (nPos > 0 && nPos < N) {
+    const divY = nPos * rowH;
+    ctx.strokeStyle = '#333'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, divY + 0.5); ctx.lineTo(W, divY + 0.5); ctx.stroke();
+  }
+
+  // X-axis caption — bar length encodes mean UMI count per spot (see
+  // load_gene_expr_compare), scaled 0..maxM across barW; make that explicit
+  // rather than leaving the bars' unit unlabeled. Left-aligned single line
+  // (rather than separate 0/max tick labels) since barW is often too narrow
+  // for both a numeric scale and a caption without them overlapping.
+  ctx.fillStyle = '#444'; ctx.font = '8px system-ui'; ctx.textAlign = 'left';
+  ctx.fillText(`mean UMI count / spot (max ${maxM.toFixed(1)})`, LABEL_W, N * rowH + 12);
+}
+
+function findNearestSpot(cx, cy, sdp, threshold) {
+  if (!expSpots) return null;
+  let best = null, bestD = threshold;
+  for (let i = 0; i < expSpots.length; i++) {
+    if (!_spotVisible(expSpots[i])) continue;
+    const p = spotToCanvas(expSpots[i], sdp);
+    const d = Math.hypot(cx - p.x, cy - p.y);
+    if (d < bestD) { best = i; bestD = d; }
+  }
+  return best;
+}
+
+function spatialCanvasCoords(e) {
+  const c    = document.getElementById('exp-spatial-canvas');
+  const rect = c.getBoundingClientRect();
+  return {
+    cx: (e.clientX - rect.left)  * (c.width  / rect.width),
+    cy: (e.clientY - rect.top)   * (c.height / rect.height),
+  };
+}
+
+function onSpatialMove(e) {
+  if (expMode !== 'inspect') return;
+  const { cx, cy } = spatialCanvasCoords(e);
+  const sdp = getSpatialDrawParams();
+  const threshold = Math.max(8, sdp.sc * 25);
+  const hit = findNearestSpot(cx, cy, sdp, threshold);
+  if (hit !== expHovSpot) {
+    expHovSpot = hit;
+    renderSpatialCanvas();
+    renderProjectedCanvas();
+    if (hit !== null && expPinnedSpot === null) showSpotInfo(hit);
+  }
+}
+
+function onSpatialLeave() {
+  if (expMode !== 'inspect') return;
+  if (expHovSpot !== null) { expHovSpot = null; renderSpatialCanvas(); renderProjectedCanvas(); }
+  if (expPinnedSpot === null) {
+    document.getElementById('exp-spot-detail').textContent =
+      expSpots ? `${_visibleSpotCount()} spots — hover to explore` : '—';
+    clearGeneChart();
+  }
+}
+
+function onSpatialClick(e) {
+  const { cx, cy } = spatialCanvasCoords(e);
+  const sdp = getSpatialDrawParams();
+  const threshold = Math.max(8, sdp.sc * 25);
+  const hit = findNearestSpot(cx, cy, sdp, threshold);
+  if (hit !== null) {
+    pinSpot(hit);
+  } else {
+    expPinnedSpot = null;
+    renderSpatialCanvas();
+    renderProjectedCanvas();
+    document.getElementById('exp-spot-detail').textContent =
+      expSpots ? `${_visibleSpotCount()} spots — hover to explore` : '—';
+    clearGeneChart();
+    updateDetailVisibility();
+  }
+}
+
+function showSpotInfo(idx) {
+  const s = expSpots[idx];
+  const prefix = wizardState.crossCloupeMode === 'merged' ? `[${s.source.toUpperCase()}] ` : '';
+  document.getElementById('exp-spot-detail').textContent = `${prefix}${s.barcode.slice(0,16)}`;
+}
+
+async function loadAndDrawGeneExpr(spotIdx) {
+  const s = expSpots?.[spotIdx];
+  if (!s) return;
+  const path = _spotCloupePath(s);
+  if (!path) return;
+  const localIdx = s.src_idx ?? spotIdx;   // merged-array index vs. this cloupe's own local index
+  try {
+    const data = await fetch(
+      `/api/cloupe_gene_expr?path=${encodeURIComponent(path)}&spot=${localIdx}&n=15`
+    ).then(r => r.json());
+    drawGeneChart(data);
+  } catch (err) { console.error(err); }
+}
+
+function drawGeneChart(data) {
+  const c    = document.getElementById('exp-gene-chart');
+  const body = document.getElementById('exp-detail-body');
+  const N    = Math.min(data.genes.length, 15);
+  if (N === 0) { clearGeneChart(); return; }
+  setDetailMode('gene');
+
+  const W   = body.clientWidth  || 400;
+  const H   = body.clientHeight || 200;
+  c.width   = W; c.height = H;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#05050f';
+  ctx.fillRect(0, 0, W, H);
+
+  const rowH    = Math.floor(H / N);
+  const LABEL_W = 90;
+  const barArea = W - LABEL_W - 48;
+  const maxVal  = data.values[0] || 1;
+
+  for (let i = 0; i < N; i++) {
+    const y    = i * rowH;
+    const gene = data.genes[i];
+    const val  = data.values[i];
+    const frac = val / maxVal;
+    const mid  = y + rowH / 2;
+
+    ctx.fillStyle = '#444';
+    ctx.font      = `${Math.min(12, rowH - 2)}px system-ui`;
+    ctx.textAlign = 'right';
+    ctx.fillText(gene.length > 12 ? gene.slice(0, 12) : gene, LABEL_W - 4, mid + 4);
+
+    const blue = Math.round(60 + frac * 160);
+    ctx.fillStyle = `rgba(${blue},${Math.round(120 + frac * 80)},220,0.9)`;
+    ctx.fillRect(LABEL_W, y + 3, Math.round(barArea * frac), rowH - 6);
+
+    ctx.fillStyle = '#555';
+    ctx.textAlign = 'left';
+    ctx.fillText(val, LABEL_W + Math.round(barArea * frac) + 4, mid + 4);
+  }
+
+  const s = expSpots?.[expPinnedSpot ?? expHovSpot];
+  document.getElementById('exp-spot-detail').textContent =
+    s ? `${s.barcode.slice(0,16)} · ${data.total_umi} UMI` : `${data.total_umi} UMI`;
+}
+
+function clearGeneChart() {
+  const c = document.getElementById('exp-gene-chart');
+  c.getContext('2d').clearRect(0, 0, c.width, c.height);
+  if (expDetailMode === 'gene') setDetailMode(null);
+}
+
+function clearTraceChart() {
+  const c = document.getElementById('exp-trace');
+  c.getContext('2d').clearRect(0, 0, c.width, c.height);
+  if (expDetailMode === 'trace') setDetailMode(null);
+}
+
+loadExperiments();

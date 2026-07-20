@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kairns — MEA × Spatial</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#0a0f1a;--surf:#111827;--line:#1e3a5f;
+  --text:#e2e8f0;--muted:#64748b;
+}
+html,body{min-height:100%;font:14px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;background:var(--bg);color:var(--text)}
+body{
+  background:
+    radial-gradient(ellipse 60% 40% at 15% 10%,rgba(126,184,247,.06) 0%,transparent 60%),
+    radial-gradient(ellipse 50% 35% at 85% 80%,rgba(255,160,40,.05) 0%,transparent 55%),
+    var(--bg);
+  display:flex;flex-direction:column;align-items:center;padding:60px 24px 80px;
+}
+.back{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);text-decoration:none;margin-bottom:36px;align-self:flex-start;transition:color .12s}
+.back:hover{color:var(--text)}
+.site-tag{font-size:10px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);margin-bottom:10px;text-align:center}
+h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-align:center}
+.subtitle{font-size:13px;color:var(--muted);margin-bottom:52px;text-align:center}
+.wrap{width:100%;max-width:880px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(390px,1fr));gap:16px}
+
+.card{
+  display:block;text-decoration:none;color:var(--text);
+  background:var(--surf);
+  border:1px solid var(--line);
+  border-left:4px solid var(--ac);
+  border-radius:14px;
+  padding:24px 24px 20px;
+  transition:transform .15s,box-shadow .15s;
+  position:relative;overflow:hidden;
+}
+.card::before{
+  content:'';position:absolute;inset:0;
+  background:linear-gradient(135deg,var(--ac-bg) 0%,transparent 55%);
+  opacity:0;transition:opacity .2s;pointer-events:none;
+}
+.card:hover{transform:translateY(-3px);box-shadow:0 14px 44px rgba(0,0,0,.5)}
+.card:hover::before{opacity:1}
+
+.tag{font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--ac);margin-bottom:10px}
+.name{font-size:20px;font-weight:700;letter-spacing:-.01em;margin-bottom:6px}
+.desc{font-size:12px;color:var(--muted);line-height:1.55;margin-bottom:16px}
+.pills{display:flex;flex-wrap:wrap;gap:5px}
+.pill{font-size:10px;font-weight:600;padding:2px 8px;border-radius:20px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);color:var(--muted)}
+.arrow{position:absolute;bottom:20px;right:20px;font-size:18px;color:var(--ac);opacity:.5;transition:opacity .15s,transform .15s}
+.card:hover .arrow{opacity:1;transform:translateX(3px)}
+</style>
+</head>
+<body>
+
+<div class="site-tag">Kairns</div>
+<h1>MEA &times; Spatial Browser</h1>
+<p class="subtitle">Electrophysiology and spatial transcriptomics co-registration tools</p>
+
+<div class="wrap">
+  <div class="grid">
+
+    <a class="card" href="/browser/" style="--ac:#7eb8f7;--ac-bg:rgba(126,184,247,.05)">
+      <div class="tag">3-Step Wizard</div>
+      <div class="name">Launch Browser</div>
+      <div class="desc">Select an experiment, review the automated tissue-segmentation pipeline and choose an alignment method (Snug-Fit Search or Generalized Procrustes), then explore co-registered MEA electrode activity alongside Visium spatial transcriptomics &mdash; mask overlays, voltage traces, gene expression, and lasso-based region comparison.</div>
+      <div class="pills">
+        <span class="pill">3Brain BRW</span><span class="pill">10x Visium</span><span class="pill">Tissue alignment</span><span class="pill">Lasso compare</span>
+      </div>
+      <span class="arrow">&#8594;</span>
+    </a>
+
+    <a class="card" href="/upload/st/" style="--ac:#4ade80;--ac-bg:rgba(74,222,128,.05)">
+      <div class="tag">Data Ingest</div>
+      <div class="name">Upload ST</div>
+      <div class="desc">Add a new spatial transcriptomics experiment to the server. Upload a Visium tissue image and <code style="font-size:11px;color:#4ade80">.cloupe</code> file &mdash; the experiment becomes immediately available in the browser for co-registration and gene expression exploration.</div>
+      <div class="pills">
+        <span class="pill">10x Visium</span><span class="pill">.cloupe</span><span class="pill">TIFF / JPEG</span>
+      </div>
+      <span class="arrow">&#8594;</span>
+    </a>
+
+  </div>
+</div>
+
+</body>
+</html>

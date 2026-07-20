@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kairns — Upload ST</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#0a0f1a;--surf:#111827;--line:#1e3a5f;
+  --text:#e2e8f0;--muted:#64748b;--green:#4ade80;
+}
+html,body{min-height:100%;font:14px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;background:var(--bg);color:var(--text)}
+body{
+  background:
+    radial-gradient(ellipse 60% 40% at 15% 10%,rgba(74,222,128,.05) 0%,transparent 60%),
+    radial-gradient(ellipse 50% 35% at 85% 80%,rgba(126,184,247,.04) 0%,transparent 55%),
+    var(--bg);
+  display:flex;flex-direction:column;align-items:center;padding:60px 24px 80px;
+}
+.back{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);text-decoration:none;margin-bottom:36px;align-self:flex-start;transition:color .12s}
+.back:hover{color:var(--text)}
+.site-tag{font-size:10px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);margin-bottom:10px;text-align:center}
+h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-align:center}
+.subtitle{font-size:13px;color:var(--muted);margin-bottom:52px;text-align:center}
+.wrap{width:100%;max-width:560px}
+
+.form-card{
+  background:var(--surf);border:1px solid var(--line);border-left:4px solid var(--green);
+  border-radius:14px;padding:28px 28px 24px;
+}
+
+label{display:block;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:6px;margin-top:20px}
+label:first-of-type{margin-top:0}
+
+input[type=text]{
+  width:100%;background:#0d1825;border:1px solid var(--line);border-radius:8px;
+  padding:10px 14px;color:var(--text);font-size:14px;outline:none;
+  transition:border-color .15s;
+}
+input[type=text]:focus{border-color:var(--green)}
+input[type=text]::placeholder{color:var(--muted)}
+
+.drop-zone{
+  position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:6px;min-height:90px;background:#0d1825;border:1.5px dashed var(--line);
+  border-radius:8px;padding:18px;cursor:pointer;transition:border-color .15s,background .15s;
+  text-align:center;
+}
+.drop-zone:hover,.drop-zone.over{border-color:var(--green);background:rgba(74,222,128,.04)}
+.drop-zone input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
+.drop-icon{font-size:22px;opacity:.5}
+.drop-label{font-size:12px;color:var(--muted)}
+.drop-label strong{color:var(--text)}
+.drop-hint{font-size:10px;color:var(--muted);opacity:.7}
+.file-name{font-size:12px;color:var(--green);margin-top:4px;word-break:break-all}
+
+.opt-badge{
+  display:inline-block;font-size:9px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;
+  padding:1px 6px;border-radius:10px;background:rgba(100,116,139,.15);border:1px solid rgba(100,116,139,.25);
+  color:var(--muted);vertical-align:middle;margin-left:6px;
+}
+
+.submit-row{margin-top:26px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.btn{
+  padding:10px 24px;border-radius:8px;border:none;cursor:pointer;
+  font-size:13px;font-weight:700;letter-spacing:.04em;
+  background:var(--green);color:#0a0f1a;transition:opacity .15s;
+}
+.btn:hover{opacity:.85}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+
+#status{font-size:12px;color:var(--muted)}
+#status.ok{color:var(--green)}
+#status.err{color:#f87171}
+
+.progress-bar{
+  margin-top:14px;display:none;height:4px;border-radius:2px;
+  background:rgba(255,255,255,.06);overflow:hidden;
+}
+.progress-bar.show{display:block}
+.progress-fill{height:100%;background:var(--green);border-radius:2px;width:0;transition:width .2s}
+
+.result-box{
+  display:none;margin-top:18px;padding:16px;border-radius:8px;
+  background:rgba(74,222,128,.07);border:1px solid rgba(74,222,128,.18);
+  font-size:13px;line-height:1.6;
+}
+.result-box.show{display:block}
+.result-box a{color:var(--green);text-decoration:none;font-weight:700}
+.result-box a:hover{text-decoration:underline}
+.err-box{
+  display:none;margin-top:18px;padding:16px;border-radius:8px;
+  background:rgba(248,113,113,.07);border:1px solid rgba(248,113,113,.2);
+  font-size:13px;color:#f87171;
+}
+.err-box.show{display:block}
+</style>
+</head>
+<body>
+
+<a class="back" href="/">&#8592; Kairns</a>
+
+<div class="site-tag">Kairns &mdash; Data Ingest</div>
+<h1>Upload ST Data</h1>
+<p class="subtitle">Add a Visium spatial transcriptomics experiment to the server</p>
+
+<div class="wrap">
+  <form class="form-card" id="uploadForm">
+
+    <label for="expName">Experiment name</label>
+    <input type="text" id="expName" name="experiment_name" placeholder="e.g. 7-14-26_Control" autocomplete="off" required>
+
+    <label>Spatial tissue image <span class="opt-badge">required</span></label>
+    <div class="drop-zone" id="imgZone">
+      <span class="drop-icon">&#128444;</span>
+      <div class="drop-label"><strong>Choose file</strong> or drag and drop</div>
+      <div class="drop-hint">.jpg &nbsp;/&nbsp; .jpeg &nbsp;/&nbsp; .tif &nbsp;/&nbsp; .tiff</div>
+      <input type="file" id="imgFile" name="image" accept=".jpg,.jpeg,.tif,.tiff" required>
+    </div>
+    <div class="file-name" id="imgName"></div>
+
+    <label>Cloupe file <span class="opt-badge">optional</span></label>
+    <div class="drop-zone" id="cloupeZone">
+      <span class="drop-icon">&#127922;</span>
+      <div class="drop-label"><strong>Choose file</strong> or drag and drop</div>
+      <div class="drop-hint">.cloupe &mdash; 10x Visium output</div>
+      <input type="file" id="cloupeFile" name="cloupe" accept=".cloupe">
+    </div>
+    <div class="file-name" id="cloupeName"></div>
+
+    <div class="submit-row">
+      <button class="btn" type="submit" id="submitBtn">Upload</button>
+      <span id="status"></span>
+    </div>
+
+    <div class="progress-bar" id="progressBar">
+      <div class="progress-fill" id="progressFill"></div>
+    </div>
+
+  </form>
+
+  <div class="result-box" id="resultBox"></div>
+  <div class="err-box" id="errBox"></div>
+</div>
+
+<script>
+// Drag-and-drop highlight
+document.querySelectorAll('.drop-zone').forEach(zone => {
+  const input = zone.querySelector('input[type=file]');
+  zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('over'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+  zone.addEventListener('drop', e => {
+    e.preventDefault();
+    zone.classList.remove('over');
+    if (e.dataTransfer.files.length) {
+      input.files = e.dataTransfer.files;
+      input.dispatchEvent(new Event('change'));
+    }
+  });
+});
+
+document.getElementById('imgFile').addEventListener('change', function() {
+  document.getElementById('imgName').textContent = this.files[0]?.name || '';
+});
+document.getElementById('cloupeFile').addEventListener('change', function() {
+  document.getElementById('cloupeName').textContent = this.files[0]?.name || '';
+});
+
+document.getElementById('uploadForm').addEventListener('submit', async function(e) {
+  e.preventDefault();
+
+  const btn    = document.getElementById('submitBtn');
+  const status = document.getElementById('status');
+  const bar    = document.getElementById('progressBar');
+  const fill   = document.getElementById('progressFill');
+  const result = document.getElementById('resultBox');
+  const errBox = document.getElementById('errBox');
+
+  result.classList.remove('show');
+  errBox.classList.remove('show');
+  status.className = '';
+
+  const expName = document.getElementById('expName').value.trim();
+  if (!expName) { status.textContent = 'Enter an experiment name.'; status.className='err'; return; }
+
+  const imgFile    = document.getElementById('imgFile').files[0];
+  const cloupeFile = document.getElementById('cloupeFile').files[0];
+  if (!imgFile) { status.textContent = 'Select a tissue image.'; status.className='err'; return; }
+
+  const fd = new FormData();
+  fd.append('experiment_name', expName);
+  fd.append('image', imgFile);
+  if (cloupeFile) fd.append('cloupe', cloupeFile);
+
+  btn.disabled = true;
+  bar.classList.add('show');
+  fill.style.width = '0%';
+  status.textContent = 'Uploading…';
+  status.className = '';
+
+  try {
+    const data = await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/upload/st/');
+      xhr.upload.onprogress = ev => {
+        if (ev.lengthComputable) fill.style.width = (ev.loaded / ev.total * 95) + '%';
+      };
+      xhr.onload = () => {
+        fill.style.width = '100%';
+        if (xhr.status === 200) {
+          try { resolve(JSON.parse(xhr.responseText)); }
+          catch { reject(new Error('Invalid server response')); }
+        } else {
+          let msg = 'Upload failed';
+          try { msg = JSON.parse(xhr.responseText).error || msg; } catch {}
+          reject(new Error(msg));
+        }
+      };
+      xhr.onerror = () => reject(new Error('Network error'));
+      xhr.send(fd);
+    });
+    status.textContent = 'Done!';
+    status.className = 'ok';
+    result.innerHTML =
+      `<strong>${data.experiment}</strong> saved successfully.<br>` +
+      (data.cloupe ? `Cloupe: ${data.cloupe}<br>` : '') +
+      `Image: ${data.image}<br><br>` +
+      `<a href="/browser/">Open in Browser &rarr;</a>`;
+    result.classList.add('show');
+    document.getElementById('uploadForm').reset();
+    document.getElementById('imgName').textContent = '';
+    document.getElementById('cloupeName').textContent = '';
+  } catch (err) {
+    status.textContent = err.message;
+    status.className = 'err';
+    errBox.textContent = err.message;
+    errBox.classList.add('show');
+  } finally {
+    btn.disabled = false;
+    setTimeout(() => bar.classList.remove('show'), 1000);
+  }
+});
+</script>
+</body>
+</html>

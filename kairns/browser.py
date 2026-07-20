@@ -12,10 +12,15 @@ actual route definitions).
 Data layout expected under DATA_ROOT (default: same directory as this file)::
 
     <experiment>/
-        MEA/Images/*.{jpg,tif,...}
-        MEA/Spots/Processed/*.brw       # 3Brain HDF5 electrophysiology
-        Spatial/Images/*.{jpg,tif,...}
-        Spatial/Spots/cloupe.cloupe     # 10x Visium binary (optional)
+        ... any files, in any sub-layout ...
+
+Only the top-level `<experiment>/` folder name is imposed. Everything inside
+it — MEA tissue photos, the .brw electrophysiology recording, the Spatial
+tissue photo(s), the .cloupe file — is discovered recursively and classified
+by role via directory co-location (see _classify_images below), not by a
+required folder name. Images the classifier can't confidently assign to
+either side are still surfaced (to both the MEA and Spatial pickers) rather
+than hidden, so the user can resolve the ambiguity themselves.
 
 Modules
 -------
@@ -62,7 +67,7 @@ from .tissue_mask import (
 )
 from .mea_reader import find_brw_files
 from .cloupe_reader import (
-    find_cloupes, find_cloupe_image, load_spots as _load_cloupe_spots,
+    find_cloupes, pick_cloupe_image as _pick_cloupe_image, load_spots as _load_cloupe_spots,
     _is_tiff_png_cache, IMAGE_EXTS, TIFF_CACHE_SUFFIX,
 )
 
@@ -73,6 +78,86 @@ SERVER_VERSION = str(int(__import__("time").time()))
 
 
 # ── experiment discovery ──────────────────────────────────────────────────────
+#
+# No folder layout is imposed inside an experiment directory beyond its own
+# name under DATA_ROOT — MEA vs. Spatial images, the .brw recording, and the
+# .cloupe file are all discovered recursively and classified by role via
+# directory co-location (which discovered .brw/.cloupe file each image sits
+# closest to), not by required folder names like "MEA"/"Spatial". Images that
+# can't be confidently classified this way are still surfaced to the user
+# (in both the MEA and Spatial pickers) rather than hidden or guessed —
+# it's exactly this ambiguity that the onboarding step (below) exists to
+# resolve, with a human picking the role rather than the app guessing.
+
+def _discover_images(exp_dir: Path) -> list[Path]:
+    """Every real (non-cache, non-generated) candidate image anywhere under
+    exp_dir, recursively.
+
+    Excludes _is_tiff_png_cache() re-encodes (lazily-generated same-stem
+    jpg/png previews of a .tif/.tiff source, not independent candidates) and
+    anything under a path component literally named "SpaceRangerOuts" — that
+    directory is a raw Space Ranger CLI `outs/` dump (see find_cloupes) full
+    of auto-generated QC images (tissue_lowres_image.png, aligned_fiducials.jpg,
+    deconvolution dendrograms, etc.) that are never the actual tissue
+    reference photo — that one lives in a curated sibling Images/ folder.
+    Surfacing the QC images as pickable candidates would be pure noise, not
+    a real ambiguity for the user to resolve.
+    """
+    out = []
+    for p in sorted(exp_dir.rglob("*")):
+        if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS:
+            continue
+        if _is_tiff_png_cache(p):
+            continue
+        if any(part in (".cache", "__pycache__") for part in p.parts):
+            continue
+        if any(part.lower() == "spacerangerouts" for part in p.parts):
+            continue
+        out.append(p)
+    return out
+
+
+def _nca_depth(a: Path, b: Path) -> int:
+    """Number of leading path components a and b's parent directories share
+    ("nearest common ancestor depth") -- larger means the two files sit
+    together in a more specific shared subdirectory. Both are resolved first
+    so relative vs. absolute inputs can't skew the comparison."""
+    a_parts = a.resolve().parent.parts
+    b_parts = b.resolve().parent.parts
+    n = 0
+    for x, y in zip(a_parts, b_parts):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def _classify_images(images: list[Path], brw_files: list[Path],
+                      cloupe_files: list[Path]) -> tuple[list[Path], list[Path], list[Path]]:
+    """Bucket every candidate image into (mea_images, spatial_images,
+    ambiguous) using directory co-location as the only signal — no image
+    content inspection.
+
+    For each image, compare how deeply it shares a subdirectory with the
+    nearest .brw file vs. the nearest .cloupe file (_nca_depth) — whichever
+    is deeper wins that image for its side. A tie (including "neither a .brw
+    nor a .cloupe exists in this experiment at all", or the fully-flat
+    single-folder layout where every file is a direct sibling of exp_dir)
+    means the image can't be confidently assigned, so it's reported
+    ambiguous and left for the user to resolve via the mea/spatial pickers.
+    """
+    mea, spatial, ambiguous = [], [], []
+    for img in images:
+        brw_depth    = max((_nca_depth(img, b) for b in brw_files),    default=-1)
+        cloupe_depth = max((_nca_depth(img, c) for c in cloupe_files), default=-1)
+        if brw_depth > cloupe_depth:
+            mea.append(img)
+        elif cloupe_depth > brw_depth:
+            spatial.append(img)
+        else:
+            ambiguous.append(img)
+    return mea, spatial, ambiguous
+
 
 def find_experiments(root: Path | None = None):
     """root defaults to the module-level ROOT (same directory as this file)
@@ -82,37 +167,217 @@ def find_experiments(root: Path | None = None):
     ROOT-dependent function here now just takes it as a parameter instead."""
     root = root or ROOT
     experiments = []
-    # Search root and one level of subdirectories (e.g. data/) for experiment folders
-    search_roots = [root] + [p for p in root.iterdir() if p.is_dir() and not p.name.startswith('.') and p.name not in ('__pycache__',)]
-    seen = set()
-    for search_root in search_roots:
-        for item in sorted(search_root.iterdir()):
-            if not item.is_dir() or item in seen:
-                continue
-            seen.add(item)
-            mea_dir     = item / "MEA"     / "Images"
-            spatial_dir = item / "Spatial" / "Images"
-            if not (mea_dir.exists() or spatial_dir.exists()):
-                continue
-            # Only "cropped" MEA photos correlate correctly with the electrode grid —
-            # uncropped photos include extra background that throws off the
-            # tissue-mask bounding box used by align_electrodes_to_spatial.
-            mea_imgs     = sorted(p for p in mea_dir.iterdir()     if p.suffix.lower() in IMAGE_EXTS and not _is_tiff_png_cache(p) and "cropped" in p.stem.lower()) if mea_dir.exists()     else []
-            spatial_imgs = sorted(p for p in spatial_dir.iterdir() if p.suffix.lower() in IMAGE_EXTS and not _is_tiff_png_cache(p)) if spatial_dir.exists() else []
-            brw_files    = find_brw_files(item)
-            cloupe_files = find_cloupes(item)
-            experiments.append({
-                "name":    item.name,
-                "mea":     [str(p.relative_to(root)) for p in mea_imgs],
-                "spatial": [str(p.relative_to(root)) for p in spatial_imgs],
-                "brw":     [str(p.relative_to(root)) for p in brw_files],
-                # "cloupe": first/primary cloupe, kept for back-compat with single-capture
-                # experiments. "cloupes": the full list — >1 triggers the wizard's
-                # two-capture cross-alignment prompt (see serve_cloupe_align_stream).
-                "cloupe":  str(cloupe_files[0].relative_to(root)) if cloupe_files else None,
-                "cloupes": [str(p.relative_to(root)) for p in cloupe_files],
-            })
+    # Every direct child of root is a candidate experiment folder — this is
+    # the one structural rule the whole discovery model still imposes (see
+    # module docstring). Deliberately NOT recursing into subdirectories
+    # looking for more candidates: since the "looks like an experiment" bar
+    # below is just "contains a recognized file anywhere inside it", doing
+    # so would make every experiment's own MEA/Spatial subfolder register as
+    # a second, bogus nested "experiment" in its own right.
+    for item in sorted(root.iterdir()):
+        if not item.is_dir() or item.name.startswith('.') or item.name == '__pycache__':
+            continue
+        brw_files    = find_brw_files(item)
+        cloupe_files = find_cloupes(item)
+        all_images   = _discover_images(item)
+        if not (brw_files or cloupe_files or all_images):
+            continue  # nothing recognizable here at all — not an experiment folder
+
+        mea_imgs, spatial_imgs, ambiguous_imgs = _classify_images(all_images, brw_files, cloupe_files)
+        # Soft preference, not a hard filter: "cropped" MEA photos correlate
+        # correctly with the tissue-mask/alignment pipeline (uncropped photos
+        # include extra background that throws off the bounding box used by
+        # align_electrodes_to_spatial) — but an experiment that doesn't follow
+        # that naming convention must still list its real MEA images rather
+        # than coming back empty, so this only affects ordering/default-pick.
+        mea_imgs = sorted(mea_imgs, key=lambda p: (0 if "cropped" in p.stem.lower() else 1, str(p)))
+        spatial_imgs   = sorted(spatial_imgs, key=str)
+        ambiguous_imgs = sorted(ambiguous_imgs, key=str)
+
+        experiments.append({
+            "name":    item.name,
+            "mea":     [str(p.relative_to(root)) for p in mea_imgs + ambiguous_imgs],
+            "spatial": [str(p.relative_to(root)) for p in spatial_imgs + ambiguous_imgs],
+            "brw":     [str(p.relative_to(root)) for p in brw_files],
+            # "cloupe": first/primary cloupe, kept for back-compat with single-capture
+            # experiments. "cloupes": the full list — >1 triggers the wizard's
+            # two-capture cross-alignment prompt (see serve_cloupe_align_stream).
+            "cloupe":  str(cloupe_files[0].relative_to(root)) if cloupe_files else None,
+            "cloupes": [str(p.relative_to(root)) for p in cloupe_files],
+            # Images co-location couldn't confidently assign to either side
+            # (deliberately duplicated into both "mea" and "spatial" above) —
+            # the frontend flags these so the user can pick the right one.
+            "ambiguous": [str(p.relative_to(root)) for p in ambiguous_imgs],
+        })
     return experiments
+
+
+# ── onboarding ─────────────────────────────────────────────────────────────
+#
+# find_experiments() above discovers and classifies candidates automatically,
+# but a human still has to confirm which photo actually pairs with the MEA
+# recording and which pairs with the Spatial data before that experiment is
+# trusted enough to appear in the wizard's Step 1 dropdown — see
+# find_onboarded_experiments(). The decision is persisted per-experiment so
+# it only has to be made once.
+
+_MANIFEST_NAME = ".kairns_onboard.json"
+
+
+def _manifest_path(exp_dir: Path) -> Path:
+    return exp_dir / _MANIFEST_NAME
+
+
+def _load_manifest(exp_dir: Path) -> dict:
+    """{"mea_image": <root-relative str or None>, "spatial_image": ...,
+    "cloupe_images": {<cloupe root-relative path>: <image root-relative
+    path>, ...}} — always all three keys present, defaulting to
+    None/None/{} if the file is missing or unparseable (e.g. hand-edited
+    into garbage; treated as "not onboarded" rather than a hard error).
+
+    "spatial_image" is the single reference photo for the common case of
+    zero or one .cloupe file. "cloupe_images" is only used for experiments
+    with more than one .cloupe (the two-capture case) — each capture is a
+    physically distinct photograph, so a single spatial_image can't cover
+    both; every cloupe needs its own confirmed pairing (see _is_onboarded)."""
+    p = _manifest_path(exp_dir)
+    if p.exists():
+        try:
+            data = json.loads(p.read_text())
+            return {
+                "mea_image": data.get("mea_image"),
+                "spatial_image": data.get("spatial_image"),
+                "cloupe_images": data.get("cloupe_images") or {},
+            }
+        except (json.JSONDecodeError, OSError):
+            pass
+    return {"mea_image": None, "spatial_image": None, "cloupe_images": {}}
+
+
+def save_onboarding(root: Path, exp_name: str, mea_image: str | None, spatial_image: str | None,
+                     cloupe_images: dict[str, str] | None = None) -> None:
+    """Persist the human-confirmed MEA/Spatial reference photo choice for one
+    experiment. mea_image/spatial_image/cloupe_images values are root-relative
+    paths, matching find_experiments()'s candidate lists (and every other
+    path field in this API) — each non-null one must resolve to a real file
+    that's a descendant of this specific experiment's directory (same
+    boundary check as routes._validate_path). The caller (routes.api_onboard)
+    also constrains these to that experiment's own discovered candidates
+    before calling this, but this is the last line of defense against a
+    malformed request writing an unrelated path into the manifest."""
+    exp_dir = (root / exp_name).resolve()
+    cloupe_images = cloupe_images or {}
+
+    def _check(rel: str) -> None:
+        abs_path = (root / rel).resolve()
+        if not abs_path.is_relative_to(exp_dir) or not abs_path.is_file():
+            raise ValueError(f"not a valid file under {exp_dir}: {rel!r}")
+
+    for rel in (mea_image, spatial_image):
+        if rel is not None:
+            _check(rel)
+    for cloupe_rel, img_rel in cloupe_images.items():
+        _check(cloupe_rel)
+        if img_rel is not None:
+            _check(img_rel)
+
+    _manifest_path(exp_dir).write_text(json.dumps({
+        "mea_image": mea_image, "spatial_image": spatial_image, "cloupe_images": cloupe_images,
+    }))
+
+
+def update_onboarding_reference(root: Path, exp_name: str, old_image: str, new_image: str) -> None:
+    """Policy: touching up an onboarded reference photo (currently: the MEA
+    edge-sharpening pen tool's "save" — see routes.api_save_edited_image)
+    promotes the edited result to be the new default reference for
+    whichever data file old_image was assigned to. Without this, an edit
+    would only affect the current session and silently revert to the
+    un-edited photo next time the experiment loads, defeating the point of
+    touching it up.
+
+    Updates whichever manifest field(s) currently equal old_image
+    (mea_image, spatial_image, or a cloupe_images entry) to new_image
+    instead. A no-op if old_image isn't the current reference for anything
+    — e.g. the experiment isn't onboarded yet, or the edited photo wasn't
+    actually the assigned one — an edit only ever promotes an existing
+    assignment, it doesn't create one out of nowhere."""
+    exp_dir = root / exp_name
+    manifest = _load_manifest(exp_dir)
+    changed = False
+    if manifest["mea_image"] == old_image:
+        manifest["mea_image"] = new_image
+        changed = True
+    if manifest["spatial_image"] == old_image:
+        manifest["spatial_image"] = new_image
+        changed = True
+    for cloupe, img in manifest["cloupe_images"].items():
+        if img == old_image:
+            manifest["cloupe_images"][cloupe] = new_image
+            changed = True
+    if changed:
+        _manifest_path(exp_dir).write_text(json.dumps(manifest))
+
+
+def _is_onboarded(exp: dict, manifest: dict) -> bool:
+    """An experiment is onboarded once every dense data type it actually has
+    has a confirmed, still-existing reference photo:
+    - mea_image required iff any .brw files exist.
+    - with 0 or 1 .cloupe, spatial_image is required.
+    - with 2+ .cloupe (two-capture), every cloupe needs its own entry in
+      cloupe_images — one shared spatial_image can't cover two distinct
+      capture photographs.
+    (An experiment with neither brw nor cloupe is a degenerate case — stray
+    images only — and trivially onboards.)"""
+    if exp["brw"] and not manifest["mea_image"]:
+        return False
+    if len(exp["cloupes"]) > 1:
+        return all(manifest["cloupe_images"].get(c) for c in exp["cloupes"])
+    if exp["cloupes"] and not manifest["spatial_image"]:
+        return False
+    return True
+
+
+def onboarding_status(root: Path | None = None) -> list[dict]:
+    """find_experiments()'s output, each entry additionally annotated with
+    its current manifest (possibly all-None) and onboarded status. Feeds the
+    onboarding page — reuses find_experiments()'s candidate lists directly
+    rather than re-deriving them."""
+    root = root or ROOT
+    out = []
+    for exp in find_experiments(root):
+        manifest = _load_manifest(root / exp["name"])
+        out.append({**exp, "manifest": manifest, "onboarded": _is_onboarded(exp, manifest)})
+    return out
+
+
+def find_onboarded_experiments(root: Path | None = None) -> list[dict]:
+    """find_experiments()'s entries, filtered to onboarded-only, with the
+    multi-candidate "mea"/"spatial"/"ambiguous" fields replaced by the
+    singular resolved "mea_image"/"spatial_image" the user confirmed during
+    onboarding — there's nothing left to pick in Step 1. "brw"/"cloupe"/
+    "cloupes" pass through unchanged: which .brw slice or capture to use
+    remains a live, per-run choice, not something onboarding decides.
+
+    For a two-capture experiment, "spatial_image" is set to the first
+    capture's onboarded photo (find_cloupe_image() resolves each capture's
+    own image from the manifest's cloupe_images once the wizard's
+    two-capture flow is active — see routes.py) — it's just the sensible
+    single default to show before that flow kicks in."""
+    root = root or ROOT
+    out = []
+    for exp in find_experiments(root):
+        manifest = _load_manifest(root / exp["name"])
+        if not _is_onboarded(exp, manifest):
+            continue
+        exp = dict(exp)
+        del exp["mea"], exp["spatial"], exp["ambiguous"]
+        exp["mea_image"] = manifest["mea_image"]
+        if len(exp["cloupes"]) > 1:
+            exp["spatial_image"] = manifest["cloupe_images"].get(exp["cloupes"][0])
+        else:
+            exp["spatial_image"] = manifest["spatial_image"]
+        out.append(exp)
+    return out
 
 
 def list_experiment_images(exp_name: str, root: Path | None = None) -> list[str]:
@@ -120,10 +385,7 @@ def list_experiment_images(exp_name: str, root: Path | None = None) -> list[str]
 
     Used to populate the explore view's optional background-image layer
     (drawn behind the ST dot map for aesthetic framing or as a manual
-    alignment reference for a foreign data format). Unlike find_experiments()'s
-    mea/spatial lists — filtered to "cropped" MEA photos, top-level Images/
-    folders only — this walks the whole experiment tree so any reference
-    image dropped in it is selectable.
+    alignment reference for a foreign data format).
     """
     root = root or ROOT
     exp_dir = root / exp_name
@@ -133,16 +395,41 @@ def list_experiment_images(exp_name: str, root: Path | None = None) -> list[str]
         return []
     if not exp_dir.is_dir():
         return []
-    out = []
-    for p in sorted(exp_dir.rglob("*")):
-        if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS:
-            continue
-        if _is_tiff_png_cache(p):
-            continue
-        if ".cache" in p.parts or "__pycache__" in p.parts:
-            continue
-        out.append(str(p.relative_to(root)))
-    return out
+    return [str(p.relative_to(root)) for p in _discover_images(exp_dir)]
+
+
+def find_cloupe_image(cloupe_path: Path, root: Path | None = None) -> Path | None:
+    """The tissue reference photo for one cloupe file. Derives that cloupe's
+    experiment directory (the one structural rule that stays fixed: root /
+    <experiment_name> / ...) and first checks whether onboarding (see
+    save_onboarding) already recorded an explicit choice for this exact
+    cloupe (two-capture experiments: manifest["cloupe_images"][this cloupe])
+    or for the experiment overall (single-capture: manifest["spatial_image"])
+    — an onboarded choice is authoritative, since it's a human decision, not
+    a guess. Falls back to automatic co-location classification + stem/
+    positional pairing (cloupe_reader.pick_cloupe_image) only when nothing
+    was onboarded for this cloupe, e.g. an experiment not yet fully onboarded
+    but already being probed by the wizard. Used directly by routes.py
+    wherever a cloupe's paired image is needed outside the main
+    /api/experiments listing (cloupe_spots image dimensions, the two-capture
+    cross-alignment flow)."""
+    root = root or ROOT
+    exp_name  = cloupe_path.resolve().relative_to(root.resolve()).parts[0]
+    exp_dir   = root / exp_name
+    cloupe_rel = str(cloupe_path.resolve().relative_to(root.resolve()))
+
+    manifest = _load_manifest(exp_dir)
+    onboarded_choice = manifest["cloupe_images"].get(cloupe_rel) or manifest["spatial_image"]
+    if onboarded_choice:
+        abs_path = (root / onboarded_choice).resolve()
+        if abs_path.is_file():
+            return abs_path
+
+    brw_files    = find_brw_files(exp_dir)
+    cloupe_files = find_cloupes(exp_dir)
+    all_images   = _discover_images(exp_dir)
+    _, spatial_imgs, ambiguous_imgs = _classify_images(all_images, brw_files, cloupe_files)
+    return _pick_cloupe_image(cloupe_path, spatial_imgs or ambiguous_imgs)
 
 
 # ── TIFF → JPEG cache ─────────────────────────────────────────────────────────

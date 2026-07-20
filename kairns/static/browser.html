@@ -19,33 +19,13 @@
   <div class="select-controls">
     <label>Experiment:</label>
     <select id="exp-select"><option value="">Loading…</option></select>
-    <button class="btn" id="upload-st-toggle-btn" onclick="toggleUploadST()">+ Upload ST</button>
+    <a class="btn" href="/onboard/" style="display:inline-flex;align-items:center;text-decoration:none"
+       title="Onboard an experiment folder found under the data directory so it appears here">Don't see your experiment? Onboard it &rarr;</a>
     <label class="btn" for="session-load-input-step1" style="display:inline-flex;align-items:center;margin:0"
            title="Skip the wizard and restore a previously saved session file directly">📂 Load Session</label>
     <input type="file" id="session-load-input-step1" accept="application/json" style="display:none" onchange="loadSessionFile(this)">
   </div>
 
-  <!-- inline ST upload panel -->
-  <div class="upload-st-panel" id="upload-st-panel">
-    <div style="font-size:0.7rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#4ade80;margin-bottom:4px">Upload ST Data</div>
-    <div>
-      <label for="upload-exp-name">Experiment name</label>
-      <input type="text" id="upload-exp-name" placeholder="e.g. 7-14-26_Control" autocomplete="off">
-    </div>
-    <div>
-      <label>Spatial tissue image <span style="color:#555;font-size:0.65rem;text-transform:none;letter-spacing:0">(jpg / tif / tiff)</span></label>
-      <input type="file" id="upload-img-file" accept=".jpg,.jpeg,.tif,.tiff">
-    </div>
-    <div>
-      <label>.cloupe file <span style="color:#555;font-size:0.65rem;text-transform:none;letter-spacing:0">(optional)</span></label>
-      <input type="file" id="upload-cloupe-file" accept=".cloupe">
-    </div>
-    <div class="upload-st-progress" id="upload-st-progress"><div class="upload-st-progress-fill" id="upload-st-progress-fill"></div></div>
-    <div class="upload-st-row">
-      <button class="btn" id="upload-st-submit-btn" onclick="doUploadST()">Upload</button>
-      <span id="upload-st-status"></span>
-    </div>
-  </div>
   <div class="select-photos" id="select-photos">
     <!-- Spatial: always shown, primary. Label reads bare "Spatial" with one
          capture; once Capture B is toggled on (see toggleCaptureBPanel()) it

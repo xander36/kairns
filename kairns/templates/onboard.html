@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kairns — Onboard Experiments</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#0a0f1a;--surf:#111827;--line:#1e3a5f;
+  --text:#e2e8f0;--muted:#64748b;--green:#4ade80;--amber:#facc15;
+}
+html,body{min-height:100%;font:14px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;background:var(--bg);color:var(--text)}
+body{
+  background:
+    radial-gradient(ellipse 60% 40% at 15% 10%,rgba(126,184,247,.05) 0%,transparent 60%),
+    radial-gradient(ellipse 50% 35% at 85% 80%,rgba(74,222,128,.04) 0%,transparent 55%),
+    var(--bg);
+  display:flex;flex-direction:column;align-items:center;padding:60px 24px 80px;
+}
+.back{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);text-decoration:none;margin-bottom:36px;align-self:flex-start;transition:color .12s}
+.back:hover{color:var(--text)}
+.site-tag{font-size:10px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);margin-bottom:10px;text-align:center}
+h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-align:center}
+.subtitle{font-size:13px;color:var(--muted);margin-bottom:44px;text-align:center;max-width:560px}
+.wrap{width:100%;max-width:760px;display:flex;flex-direction:column;gap:14px}
+
+.card{background:var(--surf);border:1px solid var(--line);border-left:4px solid var(--muted);border-radius:12px;padding:18px 22px}
+.card.onboarded{border-left-color:var(--green)}
+.card-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.card-name{font-size:16px;font-weight:700}
+.badge{font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:3px 9px;border-radius:20px;background:rgba(100,116,139,.15);border:1px solid rgba(100,116,139,.25);color:var(--muted)}
+.badge.onboarded{background:rgba(74,222,128,.12);border-color:rgba(74,222,128,.3);color:var(--green)}
+
+.fields-row{display:flex;gap:16px;flex-wrap:wrap}
+.field{flex:1;min-width:240px;margin-bottom:12px}
+.field:last-of-type{margin-bottom:0}
+.field label{display:block;font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:5px}
+select{
+  width:100%;background:#0d1825;border:1px solid var(--line);border-radius:8px;
+  padding:8px 12px;color:var(--text);font-size:13px;outline:none;
+}
+select:disabled{opacity:.5}
+.none-note{font-size:12px;color:var(--muted);font-style:italic;padding:8px 0}
+.data-files{font-size:11px;color:var(--muted);margin-bottom:6px;word-break:break-all}
+.data-files strong{color:var(--text);font-weight:600}
+
+.preview{
+  margin-top:8px;height:180px;background:#060a12;border:1px solid var(--line);border-radius:8px;
+  display:flex;align-items:center;justify-content:center;overflow:hidden;
+}
+.preview img{max-width:100%;max-height:100%;object-fit:contain;display:block}
+.preview.empty::after{content:'No photo selected';font-size:11px;color:var(--muted)}
+
+.row-bottom{display:flex;align-items:center;gap:12px;margin-top:16px}
+.btn{
+  padding:8px 20px;border-radius:8px;border:none;cursor:pointer;
+  font-size:12px;font-weight:700;letter-spacing:.04em;
+  background:var(--green);color:#0a0f1a;transition:opacity .15s;
+}
+.btn:hover{opacity:.85}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.save-status{font-size:12px;color:var(--muted)}
+.save-status.ok{color:var(--green)}
+.save-status.err{color:#f87171}
+
+.empty{color:var(--muted);font-size:13px;text-align:center;margin-top:20px}
+</style>
+</head>
+<body>
+
+<a class="back" href="/">&#8592; Kairns</a>
+
+<div class="site-tag">Kairns &mdash; Data Ingest</div>
+<h1>Onboard Experiments</h1>
+<p class="subtitle">Every experiment folder found under the data directory is listed here. Confirm which photo pairs with its MEA recording and which pairs with its Spatial data — only onboarded experiments show up in the browser's Step 1.</p>
+
+<div class="wrap" id="cards">Loading&hellip;</div>
+
+<script>
+function _filename(p) { return p ? p.split('/').pop() : ''; }
+
+// A small "here's what you're pairing a photo with" hint — the data
+// filename itself sometimes hints at which photo matches (shared slice/
+// sample naming), so it's worth showing even though these files aren't
+// themselves pickable.
+function _dataFilesHtml(paths) {
+  if (!paths.length) return '';
+  return '<div class="data-files">' + paths.map(p => `<strong>${_filename(p)}</strong>`).join(', ') + '</div>';
+}
+
+function _updatePreview(previewEl, path) {
+  previewEl.innerHTML = '';
+  if (!path) { previewEl.classList.add('empty'); return; }
+  previewEl.classList.remove('empty');
+  const img = document.createElement('img');
+  img.src = '/img?path=' + encodeURIComponent(path);
+  img.alt = _filename(path);
+  previewEl.appendChild(img);
+}
+
+// Builds a <select> of candidate photos plus a live preview <img> beneath
+// it that updates as the selection changes — returns {select, preview}.
+function _buildPicker(candidates, ambiguous, current) {
+  const sel = document.createElement('select');
+  const ambiguousSet = new Set(ambiguous || []);
+  const confident = candidates.filter(p => !ambiguousSet.has(p));
+  const unclear   = candidates.filter(p => ambiguousSet.has(p));
+  const addOpt = (container, p) => {
+    const opt = document.createElement('option');
+    opt.value = p; opt.textContent = _filename(p);
+    if (p === current) opt.selected = true;
+    container.appendChild(opt);
+  };
+  confident.forEach(p => addOpt(sel, p));
+  if (unclear.length) {
+    const group = document.createElement('optgroup');
+    group.label = 'Unclassified';
+    unclear.forEach(p => addOpt(group, p));
+    sel.appendChild(group);
+  }
+
+  const preview = document.createElement('div');
+  preview.className = 'preview';
+  _updatePreview(preview, sel.value || current || candidates[0] || null);
+  sel.addEventListener('change', () => _updatePreview(preview, sel.value));
+
+  return { select: sel, preview };
+}
+
+async function saveOne(exp, meaSel, spSel, cloupeSels, statusEl, btn) {
+  btn.disabled = true;
+  statusEl.textContent = 'Saving…';
+  statusEl.className = 'save-status';
+  const cloupeImages = {};
+  if (cloupeSels) {
+    for (const [cloupePath, sel] of cloupeSels) cloupeImages[cloupePath] = sel.value || null;
+  }
+  try {
+    const resp = await fetch('/api/onboard', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        experiment: exp.name,
+        mea_image: meaSel ? (meaSel.value || null) : null,
+        spatial_image: spSel ? (spSel.value || null) : null,
+        cloupe_images: cloupeImages,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || 'Save failed');
+    statusEl.textContent = 'Saved ✓';
+    statusEl.className = 'save-status ok';
+    renderCards(await (await fetch('/api/onboarding_experiments')).json());
+  } catch (err) {
+    statusEl.textContent = err.message;
+    statusEl.className = 'save-status err';
+    btn.disabled = false;
+  }
+}
+
+function renderCards(experiments) {
+  const root = document.getElementById('cards');
+  root.innerHTML = '';
+  if (!experiments.length) {
+    root.innerHTML = '<div class="empty">No experiment folders found under the data directory.</div>';
+    return;
+  }
+  experiments.forEach(exp => {
+    const card = document.createElement('div');
+    card.className = 'card' + (exp.onboarded ? ' onboarded' : '');
+
+    const head = document.createElement('div');
+    head.className = 'card-head';
+    head.innerHTML = `<span class="card-name">${exp.name}</span>` +
+      `<span class="badge${exp.onboarded ? ' onboarded' : ''}">${exp.onboarded ? 'Onboarded' : 'Needs setup'}</span>`;
+    card.appendChild(head);
+
+    let meaSel = null, spSel = null;
+    const fieldsRow = document.createElement('div');
+    fieldsRow.className = 'fields-row';
+
+    if (exp.brw.length) {
+      const field = document.createElement('div');
+      field.className = 'field';
+      field.innerHTML = '<label>MEA reference photo</label>' + _dataFilesHtml(exp.brw);
+      if (exp.mea.length) {
+        const picker = _buildPicker(exp.mea, exp.ambiguous, exp.manifest.mea_image);
+        meaSel = picker.select;
+        field.appendChild(picker.select);
+        field.appendChild(picker.preview);
+      } else {
+        field.innerHTML += '<div class="none-note">No candidate photo found for this experiment’s MEA data.</div>';
+      }
+      fieldsRow.appendChild(field);
+    }
+
+    let cloupeSels = null;
+    if (exp.cloupes.length > 1) {
+      // Two-capture experiment — each .cloupe is a physically distinct
+      // capture photograph, so every one needs its own confirmed pairing
+      // rather than a single shared "Spatial reference photo".
+      cloupeSels = new Map();
+      exp.cloupes.forEach(cloupePath => {
+        const field = document.createElement('div');
+        field.className = 'field';
+        field.innerHTML = `<label>Spatial photo — ${_filename(cloupePath)}</label>`;
+        if (exp.spatial.length) {
+          const picker = _buildPicker(exp.spatial, exp.ambiguous, exp.manifest.cloupe_images[cloupePath]);
+          cloupeSels.set(cloupePath, picker.select);
+          field.appendChild(picker.select);
+          field.appendChild(picker.preview);
+        } else {
+          field.innerHTML += '<div class="none-note">No candidate photo found for this experiment’s Spatial data.</div>';
+        }
+        fieldsRow.appendChild(field);
+      });
+    } else if (exp.cloupes.length) {
+      const field = document.createElement('div');
+      field.className = 'field';
+      field.innerHTML = '<label>Spatial reference photo</label>' + _dataFilesHtml(exp.cloupes);
+      if (exp.spatial.length) {
+        const picker = _buildPicker(exp.spatial, exp.ambiguous, exp.manifest.spatial_image);
+        spSel = picker.select;
+        field.appendChild(picker.select);
+        field.appendChild(picker.preview);
+      } else {
+        field.innerHTML += '<div class="none-note">No candidate photo found for this experiment’s Spatial data.</div>';
+      }
+      fieldsRow.appendChild(field);
+    }
+
+    if (!exp.brw.length && !exp.cloupes.length) {
+      const note = document.createElement('div');
+      note.className = 'none-note';
+      note.textContent = 'No MEA or Spatial data found in this folder — nothing to onboard.';
+      card.appendChild(note);
+    } else {
+      card.appendChild(fieldsRow);
+    }
+
+    if (meaSel || spSel || (cloupeSels && cloupeSels.size)) {
+      const row = document.createElement('div');
+      row.className = 'row-bottom';
+      const btn = document.createElement('button');
+      btn.className = 'btn'; btn.textContent = 'Save';
+      const statusEl = document.createElement('span');
+      statusEl.className = 'save-status';
+      btn.addEventListener('click', () => saveOne(exp, meaSel, spSel, cloupeSels, statusEl, btn));
+      row.appendChild(btn); row.appendChild(statusEl);
+      card.appendChild(row);
+    }
+
+    root.appendChild(card);
+  });
+}
+
+fetch('/api/onboarding_experiments')
+  .then(r => r.json())
+  .then(renderCards)
+  .catch(err => {
+    document.getElementById('cards').innerHTML = '<div class="empty">Failed to load experiments: ' + err.message + '</div>';
+  });
+</script>
+</body>
+</html>

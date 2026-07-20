@@ -26,11 +26,20 @@ from pathlib import Path
 
 
 def find_brw_files(experiment_dir: Path) -> list[Path]:
-    """Return processed BRW files for an experiment (MEA/Spots/Processed/)."""
-    d = experiment_dir / "MEA" / "Spots" / "Processed"
-    if not d.exists():
-        return []
-    return sorted(p for p in d.iterdir() if p.suffix.lower() == ".brw")
+    """Every .brw file anywhere under experiment_dir, recursively -- no
+    imposed folder layout. Files under a "Processed" path component (the
+    resampled, analysis-ready recordings) are ranked first: experiments
+    commonly keep raw "Preprocessed" recordings alongside them, and since
+    the frontend's _autoMatchBrw() auto-picks the first candidate, an
+    unranked alphabetical sort would have it silently default to the raw
+    file ("Preprocessed" < "Processed") instead of the one users expect."""
+    all_brw = [p for p in experiment_dir.rglob("*") if p.is_file() and p.suffix.lower() == ".brw"]
+
+    def _rank(p: Path) -> tuple:
+        is_processed = any(part.lower() == "processed" for part in p.parts)
+        return (0 if is_processed else 1, str(p))
+
+    return sorted(all_brw, key=_rank)
 
 
 def _open(path: Path):

@@ -33,7 +33,7 @@ wherever your data actually lives:
 KAIRNS_DATA_ROOT=/path/to/your/data ./venv/bin/python app.py
 ```
 
-If unset, it defaults to a `kairns/data/` folder next to the source (created
+If unset, it defaults to a `data/` folder next to the project (created
 automatically on first run). Each experiment is a subfolder shaped like:
 
 ```

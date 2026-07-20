@@ -6,4 +6,4 @@ dist/
 *.spec.bak
 
 # Experiment data — points at KAIRNS_DATA_ROOT, never lives in the repo
-kairns/data/
+/data/

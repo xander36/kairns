@@ -26,7 +26,7 @@ All counts are raw UMI (unique molecular identifiers) as stored by Cell Ranger.
 Public API
 ----------
 find_cloupes(experiment_dir)                          -> list[Path]
-find_cloupe_image(cloupe_path)                        -> Path | None
+pick_cloupe_image(cloupe_path, candidates)            -> Path | None
 load_spots(cloupe_path)                               -> dict  cached to .spots.json
 load_gene_expr(cloupe_path, spot_idx, top_n)          -> dict
 load_gene_expr_compare(cloupe_path, uni, loc, top_n)  -> dict
@@ -95,27 +95,18 @@ def _load_index(data: bytes):
 
 
 def find_cloupes(experiment_dir: Path) -> list[Path]:
-    """All .cloupe files for an experiment, sorted, across the two layouts
-    experiments have actually shown up in:
+    """All .cloupe files anywhere under experiment_dir, recursively -- no
+    imposed folder layout (previously this only checked two fixed relative
+    globs: Spatial/Spots/*.cloupe for curated/hand-placed experiments, and
+    Spatial/SpaceRangerOuts/outs/*.cloupe for a raw Space Ranger `outs/`
+    directory dropped in whole -- both are still found here, along with any
+    other placement).
 
-      Spatial/Spots/*.cloupe                     curated, hand-placed (older
-                                                   experiments)
-      Spatial/SpaceRangerOuts/outs/*.cloupe       a raw Space Ranger `outs/`
-                                                   directory dropped in whole
-                                                   (newer uploads)
-
-    Both are searched and pooled. Historically experiments had exactly one
-    cloupe — that still resolves here as a single-element list. A second (or
-    later) file triggers the two-capture cross-alignment prompt in the wizard.
+    Historically experiments had exactly one cloupe — that still resolves
+    here as a single-element list. A second (or later) file triggers the
+    two-capture cross-alignment prompt in the wizard.
     """
-    found = []
-    spots_dir = experiment_dir / "Spatial" / "Spots"
-    if spots_dir.exists():
-        found += [p for p in spots_dir.iterdir() if p.suffix.lower() == ".cloupe"]
-    outs_dir = experiment_dir / "Spatial" / "SpaceRangerOuts" / "outs"
-    if outs_dir.exists():
-        found += [p for p in outs_dir.iterdir() if p.suffix.lower() == ".cloupe"]
-    return sorted(found)
+    return sorted(p for p in experiment_dir.rglob("*") if p.is_file() and p.suffix.lower() == ".cloupe")
 
 
 def _is_tiff_png_cache(path: Path) -> bool:
@@ -127,38 +118,20 @@ def _is_tiff_png_cache(path: Path) -> bool:
     return path.with_suffix(".tif").exists() or path.with_suffix(".tiff").exists()
 
 
-def find_cloupe_image(cloupe_path: Path) -> Path | None:
-    """The tissue reference photo for one cloupe file, from that experiment's
-    Spatial/Images/ folder.
+def pick_cloupe_image(cloupe_path: Path, candidates: list[Path]) -> Path | None:
+    """The tissue reference photo for one cloupe file, chosen from
+    `candidates` (the experiment's Spatial-side candidate images, as
+    classified by browser.find_experiments()/browser.find_cloupe_image() --
+    this function has no filesystem/layout knowledge of its own, so it works
+    the same regardless of how the experiment directory is organized).
 
-    Found via the nearest ancestor directory named "Spatial" rather than a
-    fixed parent.parent hop, since the cloupe itself lives at different
-    depths depending on layout — Spatial/Spots/cloupe.cloupe (curated,
-    2 levels down) vs. Spatial/SpaceRangerOuts/outs/cloupe.cloupe (a raw
-    Space Ranger dump, 3 levels down) — both need to resolve to the same
-    Spatial/Images/.
-
-    Excludes _is_tiff_png_cache() re-encodes so a .tif that's already been
-    viewed once in the browser (and so has a same-stem .jpg cache sitting
-    next to it) doesn't count as a second candidate image.
-
-    With a single cloupe there's normally one candidate image and it's used
-    unconditionally (preserves existing single-capture experiments exactly).
-    With multiple cloupes and multiple images (two captures photographed
-    separately), pair by filename-stem similarity first, falling back to
-    positional pairing against the sorted sibling .cloupe list, then to the
-    first image found.
+    With a single candidate it's used unconditionally (preserves existing
+    single-capture experiments exactly). With multiple cloupes and multiple
+    candidate images (two captures photographed separately), pair by
+    filename-stem similarity first, falling back to positional pairing
+    against the sorted sibling .cloupe list, then to the first image.
     """
-    spatial_dir = next((p for p in cloupe_path.parents if p.name == "Spatial"), None)
-    if spatial_dir is None:
-        spatial_dir = cloupe_path.parent.parent  # unrecognized layout — best-effort fallback
-    img_dir = spatial_dir / "Images"
-    if not img_dir.exists():
-        return None
-    imgs = sorted(
-        p for p in img_dir.iterdir()
-        if p.suffix.lower() in IMAGE_EXTS and not _is_tiff_png_cache(p)
-    )
+    imgs = sorted(candidates)
     if not imgs:
         return None
     if len(imgs) == 1:
@@ -246,11 +219,10 @@ def _ensure_csc_cache(cloupe_path: Path) -> tuple:
     """Load or build cached CSC matrix. Returns (ptrs, indices, values, genes).
 
     Invalidated if cloupe_path's mtime has moved past the cached files' —
-    otherwise re-uploading a .cloupe to the same path (routes/kairns.py's
-    upload_st_post() always writes the fixed name "cloupe.cloupe", so a
-    second upload to the same experiment overwrites the first) would keep
-    silently serving the previous file's gene-expression data forever, with
-    no error. Mirrors browser.py's _source_path() TIFF-cache check.
+    otherwise replacing a .cloupe file in place (e.g. dropping a re-run's
+    output over the old one at the same path) would keep silently serving
+    the previous file's gene-expression data forever, with no error. Mirrors
+    browser.py's _source_path() TIFF-cache check.
     """
     ptrs_f  = Path(str(cloupe_path) + ".ptrs.npy")
     idx_f   = Path(str(cloupe_path) + ".csc_idx.npy")

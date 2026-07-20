@@ -34,15 +34,21 @@ from .cloupe_reader import (
     load_gene_expr_compare_merged as _cloupe_gene_compare_merged,
     export_gene_expr_csv as _cloupe_gene_compare_csv,
     export_gene_expr_csv_merged as _cloupe_gene_compare_csv_merged,
-    find_cloupe_image as _find_cloupe_image,
 )
 from .tissue_mask import align_electrodes_to_spatial
 
 # Experiment data lives outside the repo/bundle entirely (it's tens of GB of
 # imaging + electrophysiology data, not something to ship in a git repo or an
 # executable) — point KAIRNS_DATA_ROOT at wherever it actually lives on disk.
-# Defaults to a "data" folder next to this file for convenience.
-_DATA_ROOT = Path(os.environ.get("KAIRNS_DATA_ROOT") or (_KAIRNS_SRC / "data")).resolve()
+# Defaults to a "data" folder next to the project (source tree) or next to
+# the executable (frozen build) — never inside _KAIRNS_SRC, which for a
+# frozen build is the onefile's temporary extraction dir.
+_DEFAULT_DATA_ROOT = (
+    Path(sys.executable).resolve().parent / "data"
+    if getattr(sys, "frozen", False)
+    else _KAIRNS_SRC.parent / "data"
+)
+_DATA_ROOT = Path(os.environ.get("KAIRNS_DATA_ROOT") or _DEFAULT_DATA_ROOT).resolve()
 _DATA_ROOT.mkdir(parents=True, exist_ok=True)  # first run: nothing to browse yet, not an error
 _KAIRNS_STATIC = _KAIRNS_SRC / "static"
 
@@ -109,7 +115,11 @@ def browser_css():
 
 @kairns.route("/api/experiments")
 def api_experiments():
-    return jsonify(_b.find_experiments(_DATA_ROOT))
+    """Step 1's only data source — onboarded experiments only (see
+    _b.find_onboarded_experiments). An experiment discovered under
+    _DATA_ROOT but not yet onboarded (see /onboard/) simply doesn't appear
+    here."""
+    return jsonify(_b.find_onboarded_experiments(_DATA_ROOT))
 
 
 def _flip_arg(name):
@@ -149,7 +159,12 @@ def api_save_edited_image():
         target = _b.save_edited_image(orig, strokes)
     except Exception:
         abort(400)
-    return jsonify({"path": str(target.relative_to(_DATA_ROOT))})
+    new_rel = str(target.relative_to(_DATA_ROOT))
+    # Policy: an edit promotes the touched-up image to be the new onboarded
+    # default for whatever data file the original was the reference for —
+    # see _b.update_onboarding_reference.
+    _b.update_onboarding_reference(_DATA_ROOT, rel_path.split("/")[0], rel_path, new_rel)
+    return jsonify({"path": new_rel})
 
 
 @kairns.route("/pipeline_stream")
@@ -293,10 +308,11 @@ def api_cloupe_spots():
     paths = _vp(request.args.get("path", ""))
     from PIL import Image as _PIL
     spots_data = _cloupe_spots(paths[0])
-    # find_cloupe_image (not a fixed parent.parent hop) so this resolves
-    # correctly regardless of whether the cloupe lives under the curated
-    # Spatial/Spots/ layout or a raw Spatial/SpaceRangerOuts/outs/ dump.
-    img = _find_cloupe_image(paths[0])
+    # _b.find_cloupe_image classifies the whole experiment directory rather
+    # than assuming a fixed layout, so this resolves correctly regardless of
+    # whether the cloupe lives under a curated Spatial/Spots/ folder, a raw
+    # Spatial/SpaceRangerOuts/outs/ dump, or an unstructured experiment dir.
+    img = _b.find_cloupe_image(paths[0], _DATA_ROOT)
     img_w, img_h = 3000, 3000
     if img is not None:
         with _PIL.open(img) as im:
@@ -391,7 +407,7 @@ def api_cloupe_image():
     wizardState.spatialPath to the correct image when an experiment has
     multiple candidate Spatial photos."""
     (cloupe_path,) = _vp(request.args.get("path", ""))
-    img = _find_cloupe_image(cloupe_path)
+    img = _b.find_cloupe_image(cloupe_path, _DATA_ROOT)
     if img is None:
         return jsonify({"image": None})
     img = _validate_abs(img)
@@ -405,8 +421,8 @@ def api_cloupe_align_stream():
     from each capture's own Spatial reference photo and finds the transform
     registering capture B onto capture A."""
     cloupe_a, cloupe_b = _vp(request.args.get("a", ""), request.args.get("b", ""))
-    img_a = _validate_abs(_find_cloupe_image(cloupe_a))
-    img_b = _validate_abs(_find_cloupe_image(cloupe_b))
+    img_a = _validate_abs(_b.find_cloupe_image(cloupe_a, _DATA_ROOT))
+    img_b = _validate_abs(_b.find_cloupe_image(cloupe_b, _DATA_ROOT))
     gen = _b.serve_cloupe_align_stream(
         img_a, img_b,
         _flip_arg("a_flip_x"), _flip_arg("a_flip_y"),
@@ -421,8 +437,8 @@ def api_cloupe_merge_spots():
     cached alignment from api_cloupe_align_stream if available (recomputed
     otherwise)."""
     cloupe_a, cloupe_b = _vp(request.args.get("a", ""), request.args.get("b", ""))
-    img_a = _validate_abs(_find_cloupe_image(cloupe_a))
-    img_b = _validate_abs(_find_cloupe_image(cloupe_b))
+    img_a = _validate_abs(_b.find_cloupe_image(cloupe_a, _DATA_ROOT))
+    img_b = _validate_abs(_b.find_cloupe_image(cloupe_b, _DATA_ROOT))
     # merged_cloupe_spots() returns img_a_path/img_b_path relative to whatever
     # root is passed in — pass _DATA_ROOT explicitly (not kairns/, the
     # module-level default) or those paths come back with a spurious "data/"
@@ -439,54 +455,38 @@ def api_cloupe_merge_spots():
     return jsonify(result)
 
 
-_ST_IMG_EXTS   = {".jpg", ".jpeg", ".tif", ".tiff"}
 _EXP_NAME_RE   = re.compile(r'^[\w\-. ]+$')  # alphanum, hyphen, dot, space, underscore
 
 
-@kairns.route("/upload/st/", methods=["GET"])
-def upload_st():
-    return render_template("upload_st.html")
+@kairns.route("/onboard/", methods=["GET"])
+def onboard():
+    return render_template("onboard.html")
 
 
-@kairns.route("/upload/st/", methods=["POST"])
-def upload_st_post():
-    exp_name = request.form.get("experiment_name", "").strip()
+@kairns.route("/api/onboarding_experiments")
+def api_onboarding_experiments():
+    return jsonify(_b.onboarding_status(_DATA_ROOT))
+
+
+@kairns.route("/api/onboard", methods=["POST"])
+def api_onboard():
+    body = request.get_json(silent=True) or {}
+    exp_name = (body.get("experiment") or "").strip()
     if not exp_name or not _EXP_NAME_RE.match(exp_name):
-        return jsonify({"error": "Invalid experiment name. Use letters, numbers, hyphens, dots, spaces, or underscores only."}), 400
+        return jsonify({"error": "Invalid experiment name."}), 400
+    exp_dir = _DATA_ROOT / exp_name
+    if not exp_dir.is_dir():
+        return jsonify({"error": "No such experiment."}), 404
 
-    img_file    = request.files.get("image")
-    cloupe_file = request.files.get("cloupe")
-
-    if not img_file or not img_file.filename:
-        return jsonify({"error": "A tissue image is required."}), 400
-
-    img_suffix = Path(img_file.filename).suffix.lower()
-    if img_suffix not in _ST_IMG_EXTS:
-        return jsonify({"error": f"Unsupported image type '{img_suffix}'. Use .jpg, .tif, or .tiff."}), 400
-
-    if cloupe_file and cloupe_file.filename:
-        if Path(cloupe_file.filename).suffix.lower() != ".cloupe":
-            return jsonify({"error": "The cloupe field must be a .cloupe file."}), 400
-
-    exp_dir    = _DATA_ROOT / exp_name
-    images_dir = exp_dir / "Spatial" / "Images"
-    spots_dir  = exp_dir / "Spatial" / "Spots"
-
+    mea_image     = body.get("mea_image") or None
+    spatial_image = body.get("spatial_image") or None
+    cloupe_images = body.get("cloupe_images") or {}
+    if not isinstance(cloupe_images, dict):
+        return jsonify({"error": "cloupe_images must be an object."}), 400
     try:
-        images_dir.mkdir(parents=True, exist_ok=True)
-        img_dest = images_dir / img_file.filename
-        img_file.save(str(img_dest))
+        _b.save_onboarding(_DATA_ROOT, exp_name, mea_image, spatial_image, cloupe_images)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
-        cloupe_dest = None
-        if cloupe_file and cloupe_file.filename:
-            spots_dir.mkdir(parents=True, exist_ok=True)
-            cloupe_dest = spots_dir / "cloupe.cloupe"
-            cloupe_file.save(str(cloupe_dest))
-    except Exception as exc:
-        return jsonify({"error": f"Failed to save files: {exc}"}), 500
-
-    return jsonify({
-        "experiment": exp_name,
-        "image":  img_file.filename,
-        "cloupe": "cloupe.cloupe" if cloupe_dest else None,
-    })
+    updated = next((e for e in _b.onboarding_status(_DATA_ROOT) if e["name"] == exp_name), None)
+    return jsonify(updated)

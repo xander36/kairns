@@ -669,7 +669,12 @@ function refreshSelectPhotos() {
 // Fill an <select> with one <option> per image path, selecting `current`.
 // allowNone prepends a "— None (ST-only) —" option (used for the MEA select,
 // so the wizard can proceed with just a Spatial image and no MEA at all).
-function _populateImgSelect(selectEl, paths, current, allowNone) {
+// ambiguousSet (optional): paths the backend couldn't confidently classify
+// as MEA- or Spatial-side (directory co-location was a tie, e.g. an
+// unstructured experiment dir) — these still appear as normal, pickable
+// options, just grouped under "Unclassified" so the user can tell they're
+// a guess rather than a confident match.
+function _populateImgSelect(selectEl, paths, current, allowNone, ambiguousSet) {
   selectEl.innerHTML = '';
   if (allowNone) {
     const noneOpt = document.createElement('option');
@@ -677,12 +682,21 @@ function _populateImgSelect(selectEl, paths, current, allowNone) {
     if (!current) noneOpt.selected = true;
     selectEl.appendChild(noneOpt);
   }
-  paths.forEach(p => {
+  const confident = paths.filter(p => !ambiguousSet || !ambiguousSet.has(p));
+  const ambiguous = paths.filter(p => ambiguousSet && ambiguousSet.has(p));
+  const _addOption = (container, p) => {
     const opt = document.createElement('option');
     opt.value = p; opt.textContent = p.split('/').pop();
     if (p === current) opt.selected = true;
-    selectEl.appendChild(opt);
-  });
+    container.appendChild(opt);
+  };
+  confident.forEach(p => _addOption(selectEl, p));
+  if (ambiguous.length) {
+    const group = document.createElement('optgroup');
+    group.label = 'Unclassified';
+    ambiguous.forEach(p => _addOption(group, p));
+    selectEl.appendChild(group);
+  }
   selectEl.disabled = !allowNone && paths.length <= 1;
 }
 
@@ -927,78 +941,7 @@ function saveMeaEditedImage() {
   });
 })();
 
-// ═══════════════════════════════════════════════════════════════
-//  Upload ST (Step 1 inline panel)
-// ═══════════════════════════════════════════════════════════════
-
-function toggleUploadST() {
-  const panel = document.getElementById('upload-st-panel');
-  panel.classList.toggle('open');
-}
-
-async function doUploadST() {
-  const expName    = document.getElementById('upload-exp-name').value.trim();
-  const imgFile    = document.getElementById('upload-img-file').files[0];
-  const cloupeFile = document.getElementById('upload-cloupe-file').files[0];
-  const status     = document.getElementById('upload-st-status');
-  const bar        = document.getElementById('upload-st-progress');
-  const fill       = document.getElementById('upload-st-progress-fill');
-  const btn        = document.getElementById('upload-st-submit-btn');
-
-  status.textContent = ''; status.className = '';
-  if (!expName)  { status.textContent = 'Enter an experiment name.'; status.className='err'; return; }
-  if (!imgFile)  { status.textContent = 'Select a tissue image.';    status.className='err'; return; }
-
-  const fd = new FormData();
-  fd.append('experiment_name', expName);
-  fd.append('image', imgFile);
-  if (cloupeFile) fd.append('cloupe', cloupeFile);
-
-  btn.disabled = true;
-  bar.classList.add('show'); fill.style.width = '0%';
-  status.textContent = 'Uploading…';
-
-  try {
-    const data = await new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/upload/st/');
-      xhr.upload.onprogress = ev => {
-        if (ev.lengthComputable) fill.style.width = (ev.loaded / ev.total * 95) + '%';
-      };
-      xhr.onload = () => {
-        fill.style.width = '100%';
-        if (xhr.status === 200) {
-          try { resolve(JSON.parse(xhr.responseText)); }
-          catch { reject(new Error('Invalid response')); }
-        } else {
-          let msg = 'Upload failed';
-          try { msg = JSON.parse(xhr.responseText).error || msg; } catch {}
-          reject(new Error(msg));
-        }
-      };
-      xhr.onerror = () => reject(new Error('Network error'));
-      xhr.send(fd);
-    });
-
-    status.textContent = `Saved "${data.experiment}"`;
-    status.className = 'ok';
-    document.getElementById('upload-exp-name').value = '';
-    document.getElementById('upload-img-file').value = '';
-    document.getElementById('upload-cloupe-file').value = '';
-
-    // Reload experiment list and auto-select the new experiment
-    await loadExperiments(data.experiment);
-    document.getElementById('upload-st-panel').classList.remove('open');
-  } catch (err) {
-    status.textContent = err.message;
-    status.className = 'err';
-  } finally {
-    btn.disabled = false;
-    setTimeout(() => bar.classList.remove('show'), 800);
-  }
-}
-
-async function loadExperiments(autoSelectName) {
+async function loadExperiments() {
   const data = await fetch('/api/experiments').then(r => r.json());
   const sel  = document.getElementById('exp-select');
   const meaSel = document.getElementById('mea-img-select');
@@ -1020,13 +963,17 @@ async function loadExperiments(autoSelectName) {
       // default selection either way (so it's ready if the user turns MEA on later),
       // but wizardState.meaPath must stay null while the panel is hidden, or
       // submitSelectStep() will launch the MEA pipeline the user never opted into.
+      // /api/experiments only returns onboarded experiments (see /onboard/),
+      // so exp.mea_image/exp.spatial_image are the single reference photo
+      // the user already confirmed there — there's no candidate list left
+      // to pick from here.
       const meaVisible = document.getElementById('select-photos').classList.contains('mea-visible');
-      const defaultMea = exp ? (exp.mea[0] ?? null) : null;
+      const defaultMea = exp ? (exp.mea_image ?? null) : null;
       wizardState.expName     = exp ? exp.name : null;
       wizardState.meaPath     = meaVisible ? defaultMea : null;
-      wizardState.spatialPath = exp ? (exp.spatial[0] ?? null) : null;
+      wizardState.spatialPath = exp ? (exp.spatial_image ?? null) : null;
       wizardState.brwList     = exp ? (exp.brw || []) : [];
-      wizardState.meaList     = exp ? (exp.mea || []) : [];
+      wizardState.meaList     = exp && exp.mea_image ? [exp.mea_image] : [];
       wizardState.cloupePath  = exp ? (exp.cloupe || null) : null;
       wizardState.meaFlipX = wizardState.meaFlipY = wizardState.spatialFlipX = wizardState.spatialFlipY = false;
       ['mea-flip-x','mea-flip-y','spatial-flip-x','spatial-flip-y'].forEach(id =>
@@ -1045,8 +992,8 @@ async function loadExperiments(autoSelectName) {
       resetCaptureBPanel();
       resetMeaEditPen();
 
-      _populateImgSelect(meaSel, exp ? exp.mea : [], defaultMea, true);
-      _populateImgSelect(spSel,  exp ? exp.spatial : [], wizardState.spatialPath, false);
+      _populateImgSelect(meaSel, exp && exp.mea_image ? [exp.mea_image] : [], defaultMea, true);
+      _populateImgSelect(spSel,  exp && exp.spatial_image ? [exp.spatial_image] : [], wizardState.spatialPath, false);
       _autoMatchBrw();
       refreshSelectPhotos();
       _setupTwoCaptureUI();
@@ -1076,11 +1023,8 @@ async function loadExperiments(autoSelectName) {
     });
   }
 
-  // Auto-select: newly uploaded experiment by name, or first experiment on initial load
-  if (autoSelectName) {
-    const idx = Array.from(sel.options).findIndex(o => o.value === autoSelectName);
-    if (idx >= 0) { sel.selectedIndex = idx; sel.dispatchEvent(new Event('change')); }
-  } else if (data.length) {
+  // Auto-select the first experiment on initial load
+  if (data.length) {
     sel.selectedIndex = 1; sel.dispatchEvent(new Event('change'));
   }
 }

@@ -3,3 +3,10 @@ numpy==2.4.5
 Pillow==12.2.0
 scipy==1.17.1
 h5py==3.16.0
+# Native app window (see app.py) via pywebview. Only Linux needs an explicit
+# GUI backend chosen — this pulls in PyQt6 + QtWebEngine (bundles Chromium,
+# ~500MB+ installed) so it works without relying on system GTK/WebKit
+# packages being present. Windows and macOS get a free lightweight *native*
+# backend (WebView2 / Cocoa+WebKit) from plain pywebview with no extra.
+pywebview[qt]==6.2.1 ; sys_platform == "linux"
+pywebview==6.2.1 ; sys_platform != "linux"

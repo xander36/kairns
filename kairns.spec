@@ -7,6 +7,20 @@
 # sys._MEIPASS/kairns/... when frozen — the `datas` entries below are what
 # put them there, mirroring the source tree's kairns/static, kairns/templates
 # layout so the same lookup code works in both source and frozen runs.
+#
+# App window: app.py opens a native window via pywebview instead of the
+# system browser. pywebview picks its GUI backend at runtime by trying to
+# import platform-specific modules (webview.platforms.qt / .cocoa /
+# .winforms) — since that's a dynamic, not a static, import, PyInstaller's
+# analysis can't discover it on its own and it must be listed in
+# hiddenimports explicitly, or the frozen exe fails at startup with "you
+# must have either QT or GTK". This project pins the Qt backend
+# (requirements.txt: pywebview[qt] -> PySide6) on every OS for one
+# consistent, pip-only code path — no system GTK/WebKit packages required
+# on the target machine. Building on a different OS than Linux needs the
+# matching hiddenimport swapped in (webview.platforms.cocoa on macOS,
+# webview.platforms.winforms on Windows) since each depends on packages
+# (pyobjc / pythonnet) that only install/import on their own OS.
 
 import sys
 
@@ -20,7 +34,7 @@ a = Analysis(
         ("kairns/static", "kairns/static"),
         ("kairns/templates", "kairns/templates"),
     ],
-    hiddenimports=[],
+    hiddenimports=["webview.platforms.qt"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

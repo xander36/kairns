@@ -51,6 +51,26 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
 .pill{font-size:10px;font-weight:600;padding:2px 8px;border-radius:20px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);color:var(--muted)}
 .arrow{position:absolute;bottom:20px;right:20px;font-size:18px;color:var(--ac);opacity:.5;transition:opacity .15s,transform .15s}
 .card:hover .arrow{opacity:1;transform:translateX(3px)}
+
+.data-dir-card{background:var(--surf);border:1px solid var(--line);border-radius:14px;padding:18px 22px;margin-bottom:24px}
+.data-dir-label{font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin-bottom:10px}
+.data-dir-row{display:flex;gap:8px;flex-wrap:wrap}
+.data-dir-row input[type=text]{
+  flex:1;min-width:240px;background:#0d1825;border:1px solid var(--line);border-radius:8px;
+  padding:8px 12px;color:var(--text);font-size:13px;outline:none;font-family:inherit;
+}
+.data-dir-row input[type=text]:focus{border-color:#7eb8f7}
+.data-dir-row input[type=text]:disabled{opacity:.6}
+.btn-sm{
+  padding:8px 16px;border-radius:8px;border:1px solid var(--line);cursor:pointer;
+  font-size:12px;font-weight:700;letter-spacing:.02em;background:transparent;color:var(--text);
+  transition:border-color .15s,color .15s;
+}
+.btn-sm:hover{border-color:#7eb8f7;color:#7eb8f7}
+.btn-sm:disabled{opacity:.4;cursor:not-allowed;border-color:var(--line);color:var(--text)}
+.data-dir-status{font-size:11px;color:var(--muted);margin-top:8px;min-height:1.3em}
+.data-dir-status.ok{color:#4ade80}
+.data-dir-status.err{color:#f87171}
 </style>
 </head>
 <body>
@@ -60,6 +80,16 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
 <p class="subtitle">Electrophysiology and spatial transcriptomics co-registration tools</p>
 
 <div class="wrap">
+  <div class="data-dir-card">
+    <div class="data-dir-label">Data Directory</div>
+    <div class="data-dir-row">
+      <input type="text" id="data-dir-input" spellcheck="false" placeholder="/path/to/your/data">
+      <button class="btn-sm" id="data-dir-save-btn">Save</button>
+      <button class="btn-sm" id="data-dir-browse-btn" style="display:none">Browse&hellip;</button>
+    </div>
+    <div class="data-dir-status" id="data-dir-status"></div>
+  </div>
+
   <div class="grid">
 
     <a class="card" href="/browser/" style="--ac:#7eb8f7;--ac-bg:rgba(126,184,247,.05)">
@@ -85,5 +115,60 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
   </div>
 </div>
 
+<script>
+(function () {
+  const input    = document.getElementById('data-dir-input');
+  const saveBtn  = document.getElementById('data-dir-save-btn');
+  const browseBtn = document.getElementById('data-dir-browse-btn');
+  const status   = document.getElementById('data-dir-status');
+
+  function setStatus(msg, cls) {
+    status.textContent = msg || '';
+    status.className = 'data-dir-status' + (cls ? ' ' + cls : '');
+  }
+
+  function applyState(data) {
+    input.value = data.path;
+    input.disabled = !!data.env_locked;
+    saveBtn.disabled = !!data.env_locked;
+    browseBtn.style.display = (data.browse_available && !data.env_locked) ? '' : 'none';
+    if (data.env_locked) {
+      setStatus('Set via KAIRNS_DATA_ROOT — change the env var to update this.');
+    }
+  }
+
+  fetch('/api/data_root').then(r => r.json()).then(applyState).catch(() => {});
+
+  saveBtn.addEventListener('click', async () => {
+    setStatus('Saving…');
+    try {
+      const resp = await fetch('/api/data_root', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: input.value }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Failed to save.');
+      input.value = data.path;
+      setStatus('Saved ✓', 'ok');
+    } catch (err) {
+      setStatus(err.message, 'err');
+    }
+  });
+
+  browseBtn.addEventListener('click', async () => {
+    setStatus('Opening folder picker…');
+    try {
+      const resp = await fetch('/api/data_root/browse', { method: 'POST' });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Failed to browse.');
+      input.value = data.path;
+      setStatus(data.cancelled ? '' : 'Saved ✓', data.cancelled ? '' : 'ok');
+    } catch (err) {
+      setStatus(err.message, 'err');
+    }
+  });
+})();
+</script>
 </body>
 </html>

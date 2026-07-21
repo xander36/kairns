@@ -16,6 +16,7 @@ function _onExploreDomReady(fn) {
 const wizardState = {
   expName: null, meaPath: null, spatialPath: null, brwPath: null, brwList: [], meaList: [], cloupePath: null,
   meaFlipX: false, meaFlipY: false, spatialFlipX: false, spatialFlipY: false,
+  meaRotation: 0, spatialRotation: 0,  // degrees clockwise, one of 0/90/180/270 — see cycleRotation()
   alignMethod: 'snug',  // only method exposed in the UI; backend still supports 'gpa'
 
   // Two-capture (cloupe × cloupe) support — populated when an experiment has
@@ -23,18 +24,44 @@ const wizardState = {
   cloupeList: [],           // every .cloupe path found for the current experiment
   includeCaptureB: false,   // Step 1 "+ Add extra spatial slice" toggle — symmetric with meaPath
   captureBFlipX: false, captureBFlipY: false,  // Capture B's own reflections, passed to the cross-capture pipeline
+  captureBRotation: 0,
   cloupePathA: null,        // primary capture — set once cross-align is confirmed (or "use one only")
   cloupePathB: null,        // secondary capture — set only when cross-aligned
   crossCloupeMode: null,    // null (n/a or undecided) | 'merged' | 'single'
   cloupeAlignFit: null,     // last footprint-alignment fit score (0..1), for display
 };
 
-function _imgUrl(path, flipX, flipY) {
-  return '/img?path=' + encodeURIComponent(path) + '&flip_x=' + (flipX ? '1' : '0') + '&flip_y=' + (flipY ? '1' : '0');
+function _imgUrl(path, rotation, flipX, flipY) {
+  return '/img?path=' + encodeURIComponent(path) +
+    '&rotation=' + (rotation || 0) + '&flip_x=' + (flipX ? '1' : '0') + '&flip_y=' + (flipY ? '1' : '0');
 }
 
-function _applyFlipPreview(imgEl, fx, fy) {
-  imgEl.style.transform = `scaleX(${fx ? -1 : 1}) scaleY(${fy ? -1 : 1})`;
+// CSS transform functions apply right-to-left, so rotate() (rightmost) is
+// applied FIRST, then scaleX/scaleY — matching the server's rotate-then-flip
+// pixel transform order (see browser.py's _load_flipped). Getting this
+// backwards would make the preview silently diverge from what /img actually
+// renders.
+function _applyFlipPreview(imgEl, rotation, fx, fy) {
+  imgEl.style.transform = `scaleX(${fx ? -1 : 1}) scaleY(${fy ? -1 : 1}) rotate(${rotation || 0}deg)`;
+}
+
+const _ROTATE_TARGETS = {
+  mea:      { key: 'meaRotation',      btn: 'mea-rotate-btn' },
+  spatial:  { key: 'spatialRotation',  btn: 'spatial-rotate-btn' },
+  captureb: { key: 'captureBRotation', btn: 'captureb-rotate-btn' },
+};
+
+function _updateRotateBtn(target) {
+  const t = _ROTATE_TARGETS[target];
+  const btn = document.getElementById(t.btn);
+  if (btn) btn.textContent = `⟳ ${wizardState[t.key]}°`;
+}
+
+function cycleRotation(target) {
+  const t = _ROTATE_TARGETS[target];
+  wizardState[t.key] = (wizardState[t.key] + 90) % 360;
+  _updateRotateBtn(target);
+  refreshSelectPhotos();
 }
 
 
@@ -323,8 +350,8 @@ function useManualAlign() {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       mea: wizardState.meaPath, spatial: wizardState.spatialPath,
-      mea_flip_x: wizardState.meaFlipX, mea_flip_y: wizardState.meaFlipY,
-      spatial_flip_x: wizardState.spatialFlipX, spatial_flip_y: wizardState.spatialFlipY,
+      mea_rotation: wizardState.meaRotation, mea_flip_x: wizardState.meaFlipX, mea_flip_y: wizardState.meaFlipY,
+      spatial_rotation: wizardState.spatialRotation, spatial_flip_x: wizardState.spatialFlipX, spatial_flip_y: wizardState.spatialFlipY,
       angle: manualAlign.angle, scale_t1: manualAlign.scaleT1,
       canvas_tx: manualAlign.canvasTx, canvas_ty: manualAlign.canvasTy,
     }),
@@ -558,10 +585,12 @@ async function startPipelineStep() {
 
   const paramsObj = {
     spatial: wizardState.spatialPath,
+    spatial_rotation: wizardState.spatialRotation,
     spatial_flip_x: wizardState.spatialFlipX ? '1' : '0', spatial_flip_y: wizardState.spatialFlipY ? '1' : '0',
   };
   if (hasMea) {
     paramsObj.mea = wizardState.meaPath;
+    paramsObj.mea_rotation = wizardState.meaRotation;
     paramsObj.mea_flip_x = wizardState.meaFlipX ? '1' : '0';
     paramsObj.mea_flip_y = wizardState.meaFlipY ? '1' : '0';
   }
@@ -657,12 +686,12 @@ function refreshSelectPhotos() {
   else meaImg.removeAttribute('src');
   if (wizardState.spatialPath) spImg.src = '/img?path=' + encodeURIComponent(wizardState.spatialPath);
   else spImg.removeAttribute('src');
-  _applyFlipPreview(meaImg, wizardState.meaFlipX, wizardState.meaFlipY);
-  _applyFlipPreview(spImg,  wizardState.spatialFlipX, wizardState.spatialFlipY);
+  _applyFlipPreview(meaImg, wizardState.meaRotation, wizardState.meaFlipX, wizardState.meaFlipY);
+  _applyFlipPreview(spImg,  wizardState.spatialRotation, wizardState.spatialFlipX, wizardState.spatialFlipY);
   // Capture B's own <img> src is set once by toggleCaptureBPanel() (its
   // resolved reference tiff isn't known until that fetch resolves) — this
-  // just keeps its flip preview in sync with the checkboxes.
-  _applyFlipPreview(bImg, wizardState.captureBFlipX, wizardState.captureBFlipY);
+  // just keeps its flip/rotation preview in sync with the controls.
+  _applyFlipPreview(bImg, wizardState.captureBRotation, wizardState.captureBFlipX, wizardState.captureBFlipY);
   document.getElementById('select-submit-btn').disabled = !wizardState.spatialPath;
 }
 
@@ -767,17 +796,19 @@ function toggleMeaEditPen() {
   document.getElementById('mea-edit-toggle-btn').classList.toggle('mea-edit-on', meaEdit.active);
   cv.classList.toggle('pen-on', meaEdit.active);
   cv.classList.toggle('pen-off', !meaEdit.active);
-  // Flip preview is a CSS transform on the <img> only (see _applyFlipPreview) —
-  // the canvas isn't part of it, so pointer↔pixel mapping would go crooked
-  // under a mirrored preview. Suspend the flip preview while editing (edits
-  // always apply to the image's natural orientation; the flip flags still
-  // apply on top at load time same as before) and lock the checkboxes so
-  // the two can't drift apart mid-stroke.
+  // Flip/rotate preview is a CSS transform on the <img> only (see
+  // _applyFlipPreview) — the canvas isn't part of it, so pointer↔pixel
+  // mapping would go crooked under a transformed preview. Suspend the
+  // preview while editing (edits always apply to the image's natural
+  // orientation; the flip/rotation still apply on top at load time same as
+  // before) and lock the controls so they can't drift apart mid-stroke.
   const flipX = document.getElementById('mea-flip-x');
   const flipY = document.getElementById('mea-flip-y');
+  const rotBtn = document.getElementById('mea-rotate-btn');
   if (meaEdit.active) {
     img.style.transform = 'none';
     flipX.disabled = true; flipY.disabled = true;
+    if (rotBtn) rotBtn.disabled = true;
     if (!meaEdit.ready) {
       cv.width = img.naturalWidth;
       cv.height = img.naturalHeight;
@@ -787,8 +818,9 @@ function toggleMeaEditPen() {
     }
     status.textContent = '';
   } else {
-    _applyFlipPreview(img, wizardState.meaFlipX, wizardState.meaFlipY);
+    _applyFlipPreview(img, wizardState.meaRotation, wizardState.meaFlipX, wizardState.meaFlipY);
     flipX.disabled = false; flipY.disabled = false;
+    if (rotBtn) rotBtn.disabled = false;
   }
 }
 
@@ -815,6 +847,8 @@ function resetMeaEditPen() {
   const flipY = document.getElementById('mea-flip-y');
   if (flipX) flipX.disabled = false;
   if (flipY) flipY.disabled = false;
+  const rotBtn = document.getElementById('mea-rotate-btn');
+  if (rotBtn) rotBtn.disabled = false;
 }
 
 function _meaEditPoint(evt) {
@@ -922,7 +956,7 @@ function saveMeaEditedImage() {
       if (!wizardState.meaList.includes(data.path)) wizardState.meaList.push(data.path);
       resetMeaEditPen();
       document.getElementById('select-mea-img').src =
-        _imgUrl(wizardState.meaPath, wizardState.meaFlipX, wizardState.meaFlipY);
+        _imgUrl(wizardState.meaPath, wizardState.meaRotation, wizardState.meaFlipX, wizardState.meaFlipY);
       status.textContent = 'Saved ✓';
       setTimeout(() => { if (status.textContent === 'Saved ✓') status.textContent = ''; }, 2500);
     })
@@ -978,6 +1012,8 @@ async function loadExperiments() {
       wizardState.meaFlipX = wizardState.meaFlipY = wizardState.spatialFlipX = wizardState.spatialFlipY = false;
       ['mea-flip-x','mea-flip-y','spatial-flip-x','spatial-flip-y'].forEach(id =>
         document.getElementById(id).checked = false);
+      wizardState.meaRotation = wizardState.spatialRotation = 0;
+      _updateRotateBtn('mea'); _updateRotateBtn('spatial');
 
       // Two-capture support — reset on every experiment change, same
       // treatment as MEA: an opt-in toggle on Step 1, decided fresh each
@@ -1068,6 +1104,8 @@ function resetCaptureBPanel() {
   wizardState.captureBFlipX = wizardState.captureBFlipY = false;
   document.getElementById('captureb-flip-x').checked = false;
   document.getElementById('captureb-flip-y').checked = false;
+  wizardState.captureBRotation = 0;
+  _updateRotateBtn('captureb');
 }
 
 function toggleCaptureBPanel() {
@@ -1143,7 +1181,7 @@ function startReviewStep() {
   document.getElementById('review-view').classList.add('active');
 
   document.getElementById('review-spatial-img').src =
-    _imgUrl(wizardState.spatialPath, wizardState.spatialFlipX, wizardState.spatialFlipY);
+    _imgUrl(wizardState.spatialPath, wizardState.spatialRotation, wizardState.spatialFlipX, wizardState.spatialFlipY);
   document.getElementById('review-spatial-header-label').textContent =
     wizardState.includeCaptureB ? 'Spatial - Capture A' : 'Spatial';
 
@@ -1154,7 +1192,7 @@ function startReviewStep() {
       .then(r => r.json())
       .then(data => {
         if (data.image) document.getElementById('review-captureb-img').src =
-          _imgUrl(data.image, wizardState.captureBFlipX, wizardState.captureBFlipY);
+          _imgUrl(data.image, wizardState.captureBRotation, wizardState.captureBFlipX, wizardState.captureBFlipY);
       })
       .catch(() => {});
   } else {
@@ -1165,7 +1203,7 @@ function startReviewStep() {
   if (wizardState.meaPath) {
     meaCard.style.display = '';
     document.getElementById('review-mea-img').src =
-      _imgUrl(wizardState.meaPath, wizardState.meaFlipX, wizardState.meaFlipY);
+      _imgUrl(wizardState.meaPath, wizardState.meaRotation, wizardState.meaFlipX, wizardState.meaFlipY);
   } else {
     meaCard.style.display = 'none';
   }
@@ -1255,11 +1293,12 @@ async function startCloupeAlign() {
   stopCloupeAlignAnim();
 
   try {
-    // Capture A's flips reuse the Spatial card's checkboxes (same image);
-    // Capture B has its own. Both actually feed the alignment now — flipping
-    // a photo without also flipping its spots would drift them apart.
-    const flipQs = `&a_flip_x=${wizardState.spatialFlipX ? '1' : '0'}&a_flip_y=${wizardState.spatialFlipY ? '1' : '0'}` +
-                   `&b_flip_x=${wizardState.captureBFlipX ? '1' : '0'}&b_flip_y=${wizardState.captureBFlipY ? '1' : '0'}`;
+    // Capture A's rotation/flips reuse the Spatial card's controls (same
+    // image); Capture B has its own. Both actually feed the alignment now —
+    // rotating/flipping a photo without also transforming its spots would
+    // drift them apart.
+    const flipQs = `&a_rotation=${wizardState.spatialRotation}&a_flip_x=${wizardState.spatialFlipX ? '1' : '0'}&a_flip_y=${wizardState.spatialFlipY ? '1' : '0'}` +
+                   `&b_rotation=${wizardState.captureBRotation}&b_flip_x=${wizardState.captureBFlipX ? '1' : '0'}&b_flip_y=${wizardState.captureBFlipY ? '1' : '0'}`;
     const resp    = await fetch('/api/cloupe_align_stream?a=' + encodeURIComponent(a) + '&b=' + encodeURIComponent(b) + flipQs);
     const reader  = resp.body.getReader();
     const decoder = new TextDecoder();
@@ -1309,8 +1348,8 @@ async function confirmCloupeAlign() {
   status.textContent = 'Merging spot sets…';
   status.className = 'cloupe-align-status';
   try {
-    const flipQs = `&a_flip_x=${wizardState.spatialFlipX ? '1' : '0'}&a_flip_y=${wizardState.spatialFlipY ? '1' : '0'}` +
-                   `&b_flip_x=${wizardState.captureBFlipX ? '1' : '0'}&b_flip_y=${wizardState.captureBFlipY ? '1' : '0'}`;
+    const flipQs = `&a_rotation=${wizardState.spatialRotation}&a_flip_x=${wizardState.spatialFlipX ? '1' : '0'}&a_flip_y=${wizardState.spatialFlipY ? '1' : '0'}` +
+                   `&b_rotation=${wizardState.captureBRotation}&b_flip_x=${wizardState.captureBFlipX ? '1' : '0'}&b_flip_y=${wizardState.captureBFlipY ? '1' : '0'}`;
     const data = await fetch('/api/cloupe_merge_spots?a=' + encodeURIComponent(a) + '&b=' + encodeURIComponent(b) + flipQs)
       .then(r => r.json());
     wizardState.cloupePathA     = a;
@@ -1541,7 +1580,7 @@ function startExploreStep() {
   const spImg = document.getElementById('exp-spatial-img');
   expSpatialImgBitmap = null;
   if (wizardState.spatialPath) {
-    spImg.src = _imgUrl(wizardState.spatialPath, wizardState.spatialFlipX, wizardState.spatialFlipY);
+    spImg.src = _imgUrl(wizardState.spatialPath, wizardState.spatialRotation, wizardState.spatialFlipX, wizardState.spatialFlipY);
     spImg.style.display = '';
     const _si = new Image();
     _si.src = spImg.src;
@@ -1637,7 +1676,7 @@ async function loadExploreBrw(brwPath) {
   const meaPath = wizardState.meaPath;
   if (meaPath) {
     const img = new Image();
-    img.src = _imgUrl(meaPath, wizardState.meaFlipX, wizardState.meaFlipY);
+    img.src = _imgUrl(meaPath, wizardState.meaRotation, wizardState.meaFlipX, wizardState.meaFlipY);
     await new Promise(r => { img.onload = r; img.onerror = r; });
     expImgBitmap = await createImageBitmap(img);
   }
@@ -1672,8 +1711,8 @@ async function loadExploreBrw(brwPath) {
     const spatPath = wizardState.spatialPath;
     if (meaPath && spatPath) {
       document.getElementById('exp-spot-detail').textContent = 'Aligning to Spatial…';
-      const flipQs = `&mea_flip_x=${wizardState.meaFlipX?'1':'0'}&mea_flip_y=${wizardState.meaFlipY?'1':'0'}` +
-                     `&spatial_flip_x=${wizardState.spatialFlipX?'1':'0'}&spatial_flip_y=${wizardState.spatialFlipY?'1':'0'}` +
+      const flipQs = `&mea_rotation=${wizardState.meaRotation}&mea_flip_x=${wizardState.meaFlipX?'1':'0'}&mea_flip_y=${wizardState.meaFlipY?'1':'0'}` +
+                     `&spatial_rotation=${wizardState.spatialRotation}&spatial_flip_x=${wizardState.spatialFlipX?'1':'0'}&spatial_flip_y=${wizardState.spatialFlipY?'1':'0'}` +
                      `&align_method=${wizardState.alignMethod}${_manualAlignQs()}`;
       fetch(`/api/electrode_spatial_coords?mea=${encodeURIComponent(meaPath)}&spatial=${encodeURIComponent(spatPath)}&brw=${encodeURIComponent(brwPath)}${flipQs}`)
         .then(r => r.json())
@@ -1720,10 +1759,33 @@ function getDrawParams() {
   return { drawX:(sz-dw)/2, drawY:(sz-dh)/2, drawW:dw, drawH:dh };
 }
 
+// Mirrors tissue_mask.py's align_electrodes_to_spatial axis-mapping table:
+// row tracks the mask's Y extent (and col tracks X) at 0°/180°, but a
+// 90°/270° rotation swaps the photo's own axes, so row tracks X (and col
+// tracks Y) instead — flip then reverses whichever of row/col currently
+// tracks the flipped axis, independent of rotation. Keep this in lockstep
+// with the Python version — a mismatch here shows up as electrode dots
+// landing outside the tissue mask.
 function elecToCanvas(row, col, dp) {
-  const r = wizardState.meaFlipY ? (63 - row) : row;
-  const c = wizardState.meaFlipX ? (63 - col) : col;
-  return { x: dp.drawX + c/63 * dp.drawW, y: dp.drawY + r/63 * dp.drawH };
+  const rot = wizardState.meaRotation;
+  const rowTracksX = (rot === 90 || rot === 270);
+  let rowInc, colInc;
+  if (rot === 0)        { rowInc = true;  colInc = true;  }
+  else if (rot === 90)  { rowInc = false; colInc = true;  }
+  else if (rot === 180) { rowInc = false; colInc = false; }
+  else                  { rowInc = true;  colInc = false; }  // 270
+  if (rowTracksX) {
+    if (wizardState.meaFlipX) rowInc = !rowInc;
+    if (wizardState.meaFlipY) colInc = !colInc;
+  } else {
+    if (wizardState.meaFlipY) rowInc = !rowInc;
+    if (wizardState.meaFlipX) colInc = !colInc;
+  }
+  const rowT = rowInc ? row/63 : 1 - row/63;
+  const colT = colInc ? col/63 : 1 - col/63;
+  const xT = rowTracksX ? rowT : colT;
+  const yT = rowTracksX ? colT : rowT;
+  return { x: dp.drawX + xT * dp.drawW, y: dp.drawY + yT * dp.drawH };
 }
 
 function renderExpCanvas() {
@@ -2065,7 +2127,8 @@ async function loadExploreSpots(cloupePath) {
       document.getElementById('exp-spot-detail').textContent =
         `${_visibleSpotCount()} spots — captures aligned (fit ${(data.fit * 100).toFixed(0)}%) · ${data.n_genes_a + data.n_genes_b} genes total, no clustering`;
     } else {
-      data = await fetch('/api/cloupe_spots?path=' + encodeURIComponent(cloupePath)).then(r => r.json());
+      data = await fetch('/api/cloupe_spots?path=' + encodeURIComponent(cloupePath) +
+                          '&rotation=' + wizardState.spatialRotation).then(r => r.json());
       expSpots         = data.spots;
       expClusterColors = data.cluster_colors;
       expClusterNames  = data.cluster_names;
@@ -2074,6 +2137,23 @@ async function loadExploreSpots(cloupePath) {
       updateZSliceUI();
       document.getElementById('exp-spot-detail').textContent =
         `${expSpots.length} spots · ${data.n_genes} genes`;
+    }
+    // NOTE: this rotation/flip mirror runs unconditionally in BOTH branches
+    // above (merged and single-capture) — matching the pre-existing flip
+    // lines' own scope exactly, not narrowing it, even though in merged mode
+    // capture A's spots already had spatialFlipX/Y baked in server-side by
+    // merged_cloupe_spots. Rotation replicates whatever flip already does
+    // here rather than diverging from it.
+    const _rot = wizardState.spatialRotation;
+    if (_rot) {
+      const [_rw, _rh] = (_rot === 90 || _rot === 270) ? [expSpatialH, expSpatialW] : [expSpatialW, expSpatialH];
+      expSpots.forEach(s => {
+        let nx, ny;
+        if (_rot === 90)       { nx = _rh - s.y; ny = s.x; }
+        else if (_rot === 180) { nx = _rw - s.x; ny = _rh - s.y; }
+        else /* 270 */         { nx = s.y;       ny = _rw - s.x; }
+        s.x = nx; s.y = ny;
+      });
     }
     if (wizardState.spatialFlipX) expSpots.forEach(s => s.x = expSpatialW - s.x);
     if (wizardState.spatialFlipY) expSpots.forEach(s => s.y = expSpatialH - s.y);
@@ -2148,7 +2228,15 @@ function updateSpatialPanelImage() {
   const spImg = document.getElementById('exp-spatial-img');
   const path  = expZSlice === 0 ? expImgAPath : expImgBPath;
   if (path) {
-    spImg.src = _imgUrl(path, false, false);
+    // Flip is intentionally still hardcoded off here (pre-existing gap, not
+    // fixed by this change — see plan) even though this photo's overlaid
+    // x_native/y_native spot coords ARE flip-adjusted server-side. Rotation,
+    // unlike flip, changes the photo's own pixel dimensions though, and
+    // img_a_w/h / img_b_w/h (used by _spatialPanelDims below) already come
+    // back rotation-swapped from merged_cloupe_spots — so rotation has to be
+    // applied here or the displayed bitmap would stretch against that math.
+    const rotation = expZSlice === 0 ? wizardState.spatialRotation : wizardState.captureBRotation;
+    spImg.src = _imgUrl(path, rotation, false, false);
     spImg.style.display = '';
   }
   document.getElementById('exp-spatial-panel-label').textContent =
@@ -3341,8 +3429,8 @@ function _finishSessionRestore(saved) {
     const ma = saved.manualAlign;
     manualAlign.angle = ma.angle; manualAlign.scaleT1 = ma.scaleT1;
     manualAlign.canvasTx = ma.canvasTx; manualAlign.canvasTy = ma.canvasTy;
-    const flipQs = `&mea_flip_x=${wizardState.meaFlipX?'1':'0'}&mea_flip_y=${wizardState.meaFlipY?'1':'0'}` +
-                   `&spatial_flip_x=${wizardState.spatialFlipX?'1':'0'}&spatial_flip_y=${wizardState.spatialFlipY?'1':'0'}`;
+    const flipQs = `&mea_rotation=${wizardState.meaRotation}&mea_flip_x=${wizardState.meaFlipX?'1':'0'}&mea_flip_y=${wizardState.meaFlipY?'1':'0'}` +
+                   `&spatial_rotation=${wizardState.spatialRotation}&spatial_flip_x=${wizardState.spatialFlipX?'1':'0'}&spatial_flip_y=${wizardState.spatialFlipY?'1':'0'}`;
     fetch(`/api/electrode_spatial_coords?mea=${encodeURIComponent(wizardState.meaPath)}` +
           `&spatial=${encodeURIComponent(wizardState.spatialPath)}` +
           `&brw=${encodeURIComponent(wizardState.brwPath || '')}${flipQs}&align_method=manual${_manualAlignQs()}`)

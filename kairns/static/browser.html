@@ -38,6 +38,8 @@
       <div class="flip-controls">
         <label><input type="checkbox" id="spatial-flip-x"> Flip X</label>
         <label><input type="checkbox" id="spatial-flip-y"> Flip Y</label>
+        <button class="btn btn-small" id="spatial-rotate-btn" type="button"
+                onclick="cycleRotation('spatial')" title="Rotate 90° clockwise">⟳ 0°</button>
       </div>
     </div>
     <!-- Capture B: same kind of thing as Spatial (an ST cloupe + its reference
@@ -57,6 +59,8 @@
       <div class="flip-controls">
         <label><input type="checkbox" id="captureb-flip-x"> Flip X</label>
         <label><input type="checkbox" id="captureb-flip-y"> Flip Y</label>
+        <button class="btn btn-small" id="captureb-rotate-btn" type="button"
+                onclick="cycleRotation('captureb')" title="Rotate 90° clockwise">⟳ 0°</button>
       </div>
     </div>
     <!-- MEA: optional, hidden until toggled -->
@@ -72,9 +76,12 @@
       <div class="flip-controls">
         <label><input type="checkbox" id="mea-flip-x"> Flip X</label>
         <label><input type="checkbox" id="mea-flip-y"> Flip Y</label>
+        <button class="btn btn-small" id="mea-rotate-btn" type="button"
+                onclick="cycleRotation('mea')" title="Rotate 90° clockwise">⟳ 0°</button>
       </div>
       <div class="mea-edit-toolbar" id="mea-edit-toolbar">
-        <button class="btn btn-small" id="mea-edit-toggle-btn" onclick="toggleMeaEditPen()" type="button">✎ Sharpen edges</button>
+        <button class="btn btn-small" id="mea-edit-toggle-btn" onclick="toggleMeaEditPen()" type="button"
+                title="Draw over a faint or ambiguous tissue boundary to help segmentation find the real edge — an unclear edge can pull in background and shift the whole alignment">✎ Sharpen edges</button>
         <label class="mea-edit-size-wrap" id="mea-edit-size-wrap" style="display:none">
           brush <input type="range" id="mea-edit-brush-size" min="1" max="12" value="4">
         </label>
@@ -84,6 +91,26 @@
         <span class="mea-edit-status" id="mea-edit-status"></span>
       </div>
     </div>
+  </div>
+
+  <div class="step1-notice" id="step1-notice">
+    <strong>⚠ Get these right before continuing</strong> — wrong values here don't
+    make alignment fail with an error, they make it succeed at the <em>wrong</em>
+    answer, silently.
+    <ul>
+      <li><strong>Rotation &amp; Flip X/Y</strong> should bring each photo to
+        roughly the same 90°-rotation and the same X/Y axes as the reference
+        image it needs to align to. The automatic aligner only searches ±90°
+        of fine rotation on top of whatever you set here — if a photo is
+        really 180° off and left uncorrected, it can still report a
+        confident-looking fit at the wrong orientation instead of failing
+        outright.</li>
+      <li><strong>MEA edge markup</strong> ("✎ Sharpen edges") matters whenever
+        the tissue boundary in the photo is unclear — glare, stray background,
+        a faint edge. Segmentation treats the largest connected bright region
+        as tissue, so an ambiguous edge can pull in background and shift the
+        electrode grid's entire placement relative to the real tissue.</li>
+    </ul>
   </div>
 
   <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">

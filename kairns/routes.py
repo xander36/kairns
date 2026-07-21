@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import re
@@ -39,18 +40,71 @@ from .tissue_mask import align_electrodes_to_spatial
 
 # Experiment data lives outside the repo/bundle entirely (it's tens of GB of
 # imaging + electrophysiology data, not something to ship in a git repo or an
-# executable) — point KAIRNS_DATA_ROOT at wherever it actually lives on disk.
-# Defaults to a "data" folder next to the project (source tree) or next to
-# the executable (frozen build) — never inside _KAIRNS_SRC, which for a
-# frozen build is the onefile's temporary extraction dir.
-_DEFAULT_DATA_ROOT = (
-    Path(sys.executable).resolve().parent / "data"
-    if getattr(sys, "frozen", False)
-    else _KAIRNS_SRC.parent / "data"
-)
-_DATA_ROOT = Path(os.environ.get("KAIRNS_DATA_ROOT") or _DEFAULT_DATA_ROOT).resolve()
+# executable) — point it at wherever it actually lives on disk. Resolution
+# order: KAIRNS_DATA_ROOT env var (scripted/dev use, always wins) > the last
+# directory chosen via the landing page's "Data Directory" picker (persisted
+# to _CONFIG_PATH, see set_data_root/api_data_root) > a "data" folder next to
+# the project (source tree) or next to the executable (frozen build) — never
+# inside _KAIRNS_SRC, which for a frozen build is the onefile's temporary
+# extraction dir.
+_APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else _KAIRNS_SRC.parent
+_CONFIG_PATH = _APP_DIR / ".kairns_config.json"
+_DEFAULT_DATA_ROOT = _APP_DIR / "data"
+
+
+def _load_config() -> dict:
+    if _CONFIG_PATH.exists():
+        try:
+            return json.loads(_CONFIG_PATH.read_text())
+        except (json.JSONDecodeError, OSError):
+            pass
+    return {}
+
+
+def _save_config(config: dict) -> None:
+    _CONFIG_PATH.write_text(json.dumps(config))
+
+
+def _resolve_data_root() -> Path:
+    env_val = os.environ.get("KAIRNS_DATA_ROOT")
+    if env_val:
+        return Path(env_val).resolve()
+    saved = _load_config().get("data_root")
+    if saved:
+        return Path(saved).resolve()
+    return _DEFAULT_DATA_ROOT.resolve()
+
+
+_DATA_ROOT = _resolve_data_root()
 _DATA_ROOT.mkdir(parents=True, exist_ok=True)  # first run: nothing to browse yet, not an error
 _KAIRNS_STATIC = _KAIRNS_SRC / "static"
+
+# Set by app.py right after creating the pywebview window, so routes can
+# trigger a native folder-picker dialog (see api_data_root_browse). Stays
+# None in headless mode (KAIRNS_NO_BROWSER=1), where browsing simply isn't
+# offered.
+_webview_window = None
+
+
+def set_webview_window(window) -> None:
+    global _webview_window
+    _webview_window = window
+
+
+def set_data_root(new_root: Path) -> None:
+    """Change the active data directory at runtime (see the landing page's
+    "Data Directory" section / api_data_root*) — every route reads the bare
+    module global _DATA_ROOT on each request, so reassigning it here takes
+    effect immediately, no restart needed. Persisted to _CONFIG_PATH so it's
+    remembered on the next launch too."""
+    global _DATA_ROOT
+    new_root = new_root.resolve()
+    new_root.mkdir(parents=True, exist_ok=True)
+    _DATA_ROOT = new_root
+    config = _load_config()
+    config["data_root"] = str(new_root)
+    _save_config(config)
+
 
 kairns = Blueprint("kairns", __name__)
 
@@ -98,6 +152,50 @@ def index():
     return render_template("index.html")
 
 
+@kairns.route("/api/data_root", methods=["GET"])
+def api_data_root_get():
+    return jsonify({
+        "path": str(_DATA_ROOT),
+        "env_locked": bool(os.environ.get("KAIRNS_DATA_ROOT")),
+        "browse_available": _webview_window is not None,
+    })
+
+
+@kairns.route("/api/data_root", methods=["POST"])
+def api_data_root_post():
+    if os.environ.get("KAIRNS_DATA_ROOT"):
+        return jsonify({"error": "KAIRNS_DATA_ROOT is set in the environment and takes "
+                                  "precedence — unset it to change the data directory here."}), 400
+    body = request.get_json(silent=True) or {}
+    path_str = (body.get("path") or "").strip()
+    if not path_str:
+        return jsonify({"error": "Path is required."}), 400
+    new_root = Path(path_str).expanduser()
+    try:
+        new_root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return jsonify({"error": f"Couldn't create/access that directory: {exc}"}), 400
+    if not new_root.is_dir():
+        return jsonify({"error": "Not a directory."}), 400
+    set_data_root(new_root)
+    return jsonify({"path": str(_DATA_ROOT)})
+
+
+@kairns.route("/api/data_root/browse", methods=["POST"])
+def api_data_root_browse():
+    if os.environ.get("KAIRNS_DATA_ROOT"):
+        return jsonify({"error": "KAIRNS_DATA_ROOT is set in the environment and takes "
+                                  "precedence — unset it to change the data directory here."}), 400
+    if _webview_window is None:
+        return jsonify({"error": "Native folder picker isn't available (running headless)."}), 400
+    import webview
+    result = _webview_window.create_file_dialog(webview.FOLDER_DIALOG, directory=str(_DATA_ROOT))
+    if not result:
+        return jsonify({"path": str(_DATA_ROOT), "cancelled": True})
+    set_data_root(Path(result[0]))
+    return jsonify({"path": str(_DATA_ROOT)})
+
+
 @kairns.route("/browser/")
 def browser():
     return Response(_HTML_BYTES, content_type="text/html; charset=utf-8")
@@ -126,6 +224,25 @@ def _flip_arg(name):
     return request.args.get(name, "0") == "1"
 
 
+_VALID_ROTATIONS = {0, 90, 180, 270}
+
+
+def _rotation_arg(name):
+    try:
+        v = int(request.args.get(name, "0"))
+    except ValueError:
+        return 0
+    return v if v in _VALID_ROTATIONS else 0
+
+
+def _rotation_val(v):
+    try:
+        v = int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+    return v if v in _VALID_ROTATIONS else 0
+
+
 @kairns.route("/api/experiment_images")
 def api_experiment_images():
     exp_name = request.args.get("exp", "")
@@ -137,7 +254,7 @@ def api_experiment_images():
 @kairns.route("/img")
 def api_img():
     paths = _vp(request.args.get("path", ""))
-    data, mime = _b.serve_image(paths[0], _flip_arg("flip_x"), _flip_arg("flip_y"))
+    data, mime = _b.serve_image(paths[0], _rotation_arg("rotation"), _flip_arg("flip_x"), _flip_arg("flip_y"))
     return Response(data, mimetype=mime)
 
 
@@ -174,8 +291,8 @@ def api_pipeline_stream():
     mea_path = _vp(mea_arg)[0] if mea_arg else None
     gen = _b.serve_pipeline_data_stream(
         mea_path, spatial_path,
-        _flip_arg("mea_flip_x"), _flip_arg("mea_flip_y"),
-        _flip_arg("spatial_flip_x"), _flip_arg("spatial_flip_y"),
+        _rotation_arg("mea_rotation"), _flip_arg("mea_flip_x"), _flip_arg("mea_flip_y"),
+        _rotation_arg("spatial_rotation"), _flip_arg("spatial_flip_x"), _flip_arg("spatial_flip_y"),
     )
     return Response(stream_with_context(gen), mimetype="application/x-ndjson")
 
@@ -211,8 +328,10 @@ def api_electrode_spatial_coords():
         request.args.get("brw", ""),
     )
     summary = _brw_summary(paths[2])
+    mea_rotation = _rotation_arg("mea_rotation")
     mea_flip_x = _flip_arg("mea_flip_x")
     mea_flip_y = _flip_arg("mea_flip_y")
+    spatial_rotation = _rotation_arg("spatial_rotation")
     spatial_flip_x = _flip_arg("spatial_flip_x")
     spatial_flip_y = _flip_arg("spatial_flip_y")
     align_method = request.args.get("align_method", "snug")
@@ -237,7 +356,8 @@ def api_electrode_spatial_coords():
         except (KeyError, ValueError):
             manual_params = None
 
-    cached = _b.get_cached_alignment(paths[0], paths[1], mea_flip_x, mea_flip_y, spatial_flip_x, spatial_flip_y, method=align_method)
+    cached = _b.get_cached_alignment(paths[0], paths[1], mea_rotation, mea_flip_x, mea_flip_y,
+                                      spatial_rotation, spatial_flip_x, spatial_flip_y, method=align_method)
     if cached and cached["alignment"] is not None and manual_params is None:
         mea_mask, spatial_mask, alignment = cached["mea_mask"], cached["spatial_mask"], cached["alignment"]
     else:
@@ -250,8 +370,8 @@ def api_electrode_spatial_coords():
         if cached:
             mea_mask, spatial_mask = cached["mea_mask"], cached["spatial_mask"]
         else:
-            mea_mask = _b.compute_mask(_b._load_flipped(paths[0], mea_flip_x, mea_flip_y), image_type="mea") > 0.5
-            spatial_mask = _b.compute_mask(_b._load_flipped(paths[1], spatial_flip_x, spatial_flip_y), image_type="spatial") > 0.5
+            mea_mask = _b.compute_mask(_b._load_flipped(paths[0], mea_rotation, mea_flip_x, mea_flip_y), image_type="mea") > 0.5
+            spatial_mask = _b.compute_mask(_b._load_flipped(paths[1], spatial_rotation, spatial_flip_x, spatial_flip_y), image_type="spatial") > 0.5
 
         if manual_params is not None:
             alignment = _b.manual_alignment_from_canvas(mea_mask, spatial_mask, *manual_params)
@@ -261,7 +381,8 @@ def api_electrode_spatial_coords():
         # Write back so a later Step 2 rerun or another Step 3 call for this
         # exact (path, flip, method) reuses this instead of recomputing —
         # mirrors _cloupe_align_transform's cache-then-write-back in browser.py.
-        key = _b._align_cache_key(paths[0], paths[1], mea_flip_x, mea_flip_y, spatial_flip_x, spatial_flip_y)
+        key = _b._align_cache_key(paths[0], paths[1], mea_rotation, mea_flip_x, mea_flip_y,
+                                   spatial_rotation, spatial_flip_x, spatial_flip_y)
         entry = _b._align_cache.get(key)
         if entry is not None:
             entry["alignments"][align_method] = alignment
@@ -272,7 +393,7 @@ def api_electrode_spatial_coords():
             })
 
     projected, fit, debug, outlines = align_electrodes_to_spatial(
-        None, None, summary["channels"], mea_flip_x, mea_flip_y,
+        None, None, summary["channels"], mea_rotation, mea_flip_x, mea_flip_y,
         mea_mask=mea_mask, spatial_mask=spatial_mask, alignment=alignment,
         method=align_method,
     )
@@ -292,8 +413,8 @@ def api_manual_alignment():
 
     angle_out, scale_out, _tx, _ty, fit = _b.save_manual_alignment(
         mea_path, spatial_path,
-        bool(body.get("mea_flip_x")), bool(body.get("mea_flip_y")),
-        bool(body.get("spatial_flip_x")), bool(body.get("spatial_flip_y")),
+        _rotation_val(body.get("mea_rotation")), bool(body.get("mea_flip_x")), bool(body.get("mea_flip_y")),
+        _rotation_val(body.get("spatial_rotation")), bool(body.get("spatial_flip_x")), bool(body.get("spatial_flip_y")),
         angle, scale_t1, canvas_tx, canvas_ty,
     )
     return jsonify({
@@ -317,6 +438,8 @@ def api_cloupe_spots():
     if img is not None:
         with _PIL.open(img) as im:
             img_w, img_h = im.size
+    if _rotation_arg("rotation") in (90, 270):
+        img_w, img_h = img_h, img_w
     return jsonify({**spots_data, "img_w": img_w, "img_h": img_h})
 
 
@@ -425,8 +548,8 @@ def api_cloupe_align_stream():
     img_b = _validate_abs(_b.find_cloupe_image(cloupe_b, _DATA_ROOT))
     gen = _b.serve_cloupe_align_stream(
         img_a, img_b,
-        _flip_arg("a_flip_x"), _flip_arg("a_flip_y"),
-        _flip_arg("b_flip_x"), _flip_arg("b_flip_y"),
+        _rotation_arg("a_rotation"), _flip_arg("a_flip_x"), _flip_arg("a_flip_y"),
+        _rotation_arg("b_rotation"), _flip_arg("b_flip_x"), _flip_arg("b_flip_y"),
     )
     return Response(stream_with_context(gen), mimetype="application/x-ndjson")
 
@@ -448,8 +571,8 @@ def api_cloupe_merge_spots():
     # restore pattern is what caused this exact bug the first time.
     result = _b.merged_cloupe_spots(
         cloupe_a, cloupe_b, img_a, img_b,
-        _flip_arg("a_flip_x"), _flip_arg("a_flip_y"),
-        _flip_arg("b_flip_x"), _flip_arg("b_flip_y"),
+        _rotation_arg("a_rotation"), _flip_arg("a_flip_x"), _flip_arg("a_flip_y"),
+        _rotation_arg("b_rotation"), _flip_arg("b_flip_x"), _flip_arg("b_flip_y"),
         root=_DATA_ROOT,
     )
     return jsonify(result)

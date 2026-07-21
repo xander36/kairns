@@ -43,6 +43,27 @@ input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
 
 /* ── select view (Step 1) ── */
 .select-controls { display: flex; align-items: center; gap: 10px; }
+/* Same amber warning language as #lasso-clip-warning/#lasso-toast elsewhere
+   in the app — this is the one place in the wizard where getting orientation
+   wrong produces a silently-wrong result rather than an error, so it's
+   deliberately more prominent than a passing tooltip. Only relevant once
+   alignment is actually happening between two images — Spatial alone (the
+   ST-only default) has nothing to align, so the notice stays hidden until
+   the MEA and/or Capture B panel is toggled on (.select-photos gets
+   .mea-visible/.captureb-visible — see toggleMeaPanel()/toggleCaptureBPanel()
+   in browser.js). Placed after .select-photos in the DOM so this sibling
+   selector can react to those classes without any JS wiring of its own. */
+.step1-notice { display: none; }
+.select-photos.mea-visible ~ .step1-notice,
+.select-photos.captureb-visible ~ .step1-notice {
+  width: 100%; max-width: 900px; font-size: 0.78rem; line-height: 1.55;
+  color: #e0b56a; background: rgba(200,136,42,0.10); border: 1px solid rgba(200,136,42,0.35);
+  border-radius: 8px; padding: 12px 16px;
+  display: block;
+}
+.step1-notice strong { color: #f0c580; }
+.step1-notice ul { margin: 6px 0 0 18px; }
+.step1-notice li + li { margin-top: 4px; }
 /* ST-primary layout: single column by default; grows as MEA/Capture B are toggled on */
 .select-photos {
   display: grid; grid-template-columns: 1fr; gap: 20px;

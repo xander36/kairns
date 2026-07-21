@@ -400,6 +400,17 @@ def _outline_xy(mask, max_points=400):
     return np.column_stack([xs[::step], ys[::step]]).astype(float)
 
 
+# Both automatic search algorithms below (_find_alignment, _find_alignment_gpa)
+# are restricted to finding a rotation within this bound — coarse 90°-multiple
+# misorientation between the MEA and Spatial photos is the user's own
+# responsibility now (Step 1's rotate-90°-clockwise control on each reference
+# image), so an automatic search no longer needs to (and shouldn't) cover the
+# full circle looking for it. manual_alignment_from_canvas is unaffected — it
+# just recovers whatever angle the user directly dragged, not an algorithmic
+# search result.
+_ANGLE_BOUND_RAD = np.pi / 2  # ±90°
+
+
 def _find_alignment(mea_mask, spatial_mask, trace: list | None = None):
     """
     Find similarity transform (angle, scale, tx, ty) maximising the "fits cleanly
@@ -413,13 +424,23 @@ def _find_alignment(mea_mask, spatial_mask, trace: list | None = None):
 
     Method:
       1. Downsample masks to ≤512px for fast grid evaluation.
-      2. Coarse grid: 72 rotations (5° steps, full circle) × 7 scales → 504
-         fit-score calls. Nelder-Mead (step 5) only polishes locally from the
-         coarse winner, so the rotation range has to cover the full circle —
-         MEA and Spatial photos aren't guaranteed to share an orientation.
-      3. Fine grid: ±6° in 1° steps × 5 scales around coarse winner → 65 calls.
+      2. Coarse grid: rotations in [-90°, 90°] (5° steps) × 7 scales → fit-score
+         calls. Nelder-Mead (step 5) only polishes locally from the coarse
+         winner, so the rotation range only needs to cover whatever a coarse
+         90°-multiple misorientation wouldn't already fix — the wizard's Step 1
+         "rotate 90° clockwise" control is how the user corrects a MEA/Spatial
+         photo pair that's off by a quarter-turn or more, so this search is
+         restricted to ±90° of fine correction on top of that rather than the
+         full circle it used to cover (a full-circle search could otherwise
+         "helpfully" find a spuriously good fit at the wrong 90°/180°/270°
+         orientation for a roughly-square mask, silently undoing the user's
+         own rotation choice).
+      3. Fine grid: ±6° in 1° steps × 5 scales around coarse winner → 65 calls,
+         clipped to stay within [-90°, 90°].
       4. 9×9 translation grid around best centroid-aligned position.
-      5. Nelder-Mead polish on full-resolution masks (all 4 params).
+      5. Nelder-Mead polish on full-resolution masks (all 4 params), angle
+         bounded to [-90°, 90°] so the local polish can't wander past the
+         same limit.
 
     trace : if a list is passed, every candidate (angle, scale, tx, ty, fit)
       actually evaluated — across all five stages, in the exact order tried —
@@ -457,10 +478,11 @@ def _find_alignment(mea_mask, spatial_mask, trace: list | None = None):
             trace.append((float(angle), float(sc), float(tx / factor), float(ty / factor), float(v)))
         return v
 
-    # 1. Coarse grid — full circle: nothing guarantees the MEA photo and the
-    # Spatial capture share an orientation, and Nelder-Mead (step 5) can't
-    # escape to a basin the coarse grid never sampled.
-    rots = np.arange(-180, 180, 5) * (np.pi / 180)
+    # 1. Coarse grid — [-90°, 90°]: coarse 90°-multiple misorientation is now
+    # the user's own responsibility (Step 1's rotate control), so the search
+    # only needs to find the fine correction on top of that — see the ±90°
+    # bound applied throughout this function and ANGLE_BOUND_RAD below.
+    rots = np.arange(-90, 91, 5) * (np.pi / 180)
     scs  = init_sc * np.array([0.75, 0.85, 0.93, 1.00, 1.07, 1.18, 1.30])
     best_v, best_rot, best_sc = -1.0, 0.0, init_sc
     for rot in rots:
@@ -469,8 +491,10 @@ def _find_alignment(mea_mask, spatial_mask, trace: list | None = None):
             if v > best_v:
                 best_v, best_rot, best_sc = v, rot, sc
 
-    # 2. Fine rotation+scale grid
-    for rot in np.linspace(best_rot - 6 * np.pi / 180, best_rot + 6 * np.pi / 180, 13):
+    # 2. Fine rotation+scale grid, clipped to the same ±90° bound
+    fine_rots = np.clip(np.linspace(best_rot - 6 * np.pi / 180, best_rot + 6 * np.pi / 180, 13),
+                         -_ANGLE_BOUND_RAD, _ANGLE_BOUND_RAD)
+    for rot in fine_rots:
         for sc in np.linspace(best_sc * 0.94, best_sc * 1.06, 5):
             v = ev(rot, sc)
             if v > best_v:
@@ -494,10 +518,19 @@ def _find_alignment(mea_mask, spatial_mask, trace: list | None = None):
     ys, xs = np.where(spatial_mask); c_s = np.array([ys.mean(), xs.mean()])
 
     pix = max(H, W) * 0.005  # ~0.5% image size as initial step
+    # Clamp the simplex's angle-perturbed vertex too, or a coarse/fine winner
+    # sitting right at the ±90° edge would seed Nelder-Mead with an
+    # out-of-bounds starting point. Step inward (toward 0) instead of always
+    # adding, or a winner sitting exactly at +90° would clip rot_plus right
+    # back onto best_rot — a degenerate (zero-volume) simplex vertex that
+    # Nelder-Mead can't use to determine a search direction on that axis.
+    best_rot = float(np.clip(best_rot, -_ANGLE_BOUND_RAD, _ANGLE_BOUND_RAD))
+    rot_step = 2 * np.pi / 180
+    rot_plus = best_rot + rot_step if best_rot + rot_step <= _ANGLE_BOUND_RAD else best_rot - rot_step
     x0  = [best_rot, best_sc, full_tx, full_ty]
     simplex = [
         x0,
-        [best_rot + 2 * np.pi / 180, best_sc,        full_tx,        full_ty],
+        [rot_plus,                    best_sc,        full_tx,        full_ty],
         [best_rot,                    best_sc * 1.02,  full_tx,        full_ty],
         [best_rot,                    best_sc,          full_tx + pix,  full_ty],
         [best_rot,                    best_sc,          full_tx,         full_ty + pix],
@@ -511,6 +544,7 @@ def _find_alignment(mea_mask, spatial_mask, trace: list | None = None):
         return -v
 
     res = _scipy_minimize(neg_fit, x0, method='Nelder-Mead',
+                          bounds=[(-_ANGLE_BOUND_RAD, _ANGLE_BOUND_RAD), (None, None), (None, None), (None, None)],
                           options={'initial_simplex': simplex,
                                    'xatol': 0.5, 'fatol': 1e-5, 'maxiter': 500})
     a, sc, tx, ty = res.x
@@ -567,14 +601,17 @@ def _find_alignment_gpa(mea_mask, spatial_mask, n=360):
         norm  = (ty_ * ty_ + tx_ * tx_).sum() or 1.0
         return resid / norm, scale
 
-    # Coarse + fine search over rotation, mirroring _find_alignment's structure —
-    # full circle for the same reason (see _find_alignment's coarse-grid comment).
+    # Coarse + fine search over rotation, mirroring _find_alignment's structure
+    # — restricted to ±90° for the same reason (see _find_alignment's
+    # coarse-grid comment and _ANGLE_BOUND_RAD).
     best_v, best_phi, best_scale = np.inf, 0.0, 1.0
-    for phi in np.arange(-180, 180, 5) * (np.pi / 180):
+    for phi in np.arange(-90, 91, 5) * (np.pi / 180):
         v, sc = _eval(phi)
         if v < best_v:
             best_v, best_phi, best_scale = v, phi, sc
-    for phi in np.linspace(best_phi - 6 * np.pi / 180, best_phi + 6 * np.pi / 180, 13):
+    fine_phis = np.clip(np.linspace(best_phi - 6 * np.pi / 180, best_phi + 6 * np.pi / 180, 13),
+                         -_ANGLE_BOUND_RAD, _ANGLE_BOUND_RAD)
+    for phi in fine_phis:
         v, sc = _eval(phi)
         if v < best_v:
             best_v, best_phi, best_scale = v, phi, sc
@@ -779,6 +816,7 @@ def align_electrodes_to_spatial(
     mea_img: Image.Image | None,
     spatial_img: Image.Image | None,
     electrodes: list[dict],
+    mea_rotation: int = 0,
     mea_flip_x: bool = False,
     mea_flip_y: bool = False,
     mea_mask: np.ndarray | None = None,
@@ -797,15 +835,26 @@ def align_electrodes_to_spatial(
       mea_img/spatial_img resolution. alignment: optional precomputed
       (angle, scale, tx, ty, fit) from that same run. When all three are
       supplied, mea_img/spatial_img are not touched and nothing is recomputed —
-      pass None for them in that case.
+      pass None for them in that case. mea_mask is assumed already computed
+      from the rotated+flipped image (rotation/flip are baked into pixels
+      upstream, same as everywhere else in this app) — mea_rotation here is
+      only used to know which of the mask's two axes the electrode hardware's
+      "row" index currently lines up with (see below), not to re-rotate
+      anything.
 
     Electrode (row, col) is mapped to a MEA image pixel by assuming the *recorded*
     electrode grid (the min..max row/col actually present in `electrodes`, which
     may be a sub-region of the full 64x64 chip) fills the tissue mask bounding
-    box linearly. The (row_min, col_min) corner corresponds to (top, left) of an
-    *unflipped* MEA photo; if `mea_img` has already been mirrored
-    (mea_flip_x/mea_flip_y), that correspondence is mirrored too, so the
-    corresponding bounding-box edges are swapped.
+    box linearly. For an unrotated, unflipped MEA photo, electrode row runs
+    top-to-bottom (the mask's Y extent) and col runs left-to-right (the mask's
+    X extent) — a flip mirrors which end of that extent (row_min, col_min)
+    corresponds to. A 90°/270° rotation is qualitatively different from a
+    flip: it doesn't just mirror an end, it swaps *which* mask axis (X vs Y)
+    row and col line up with at all, since the whole photo (and therefore the
+    mask computed from it) has had its axes swapped. Flip is then applied on
+    top of that swapped assignment, exactly as it would be on an unrotated
+    photo, since a flip mirrors whichever extent the photo's own X/Y axis
+    currently represents, regardless of rotation.
 
     Returns (projected_electrodes, fit, debug, outlines) where each entry adds
     'x_sp' and 'y_sp' (Spatial CytAssist pixel coordinates), `fit` is the "fits
@@ -848,8 +897,28 @@ def align_electrodes_to_spatial(
     ys, xs = np.where(mea_mask)
     y0, y1 = float(ys.min()), float(ys.max())
     x0, x1 = float(xs.min()), float(xs.max())
-    row_lo, row_hi = (y1, y0) if mea_flip_y else (y0, y1)
-    col_lo, col_hi = (x1, x0) if mea_flip_x else (x0, x1)
+
+    # Which mask axis electrode "row" currently lines up with, before flip:
+    # 0°/180° -> row tracks Y (col tracks X); 90°/270° -> row tracks X
+    # (col tracks Y) — see docstring above. flip_x/flip_y then mirror
+    # whichever end of the X/Y extent is "first", independent of rotation.
+    row_tracks_x = mea_rotation in (90, 270)
+    if mea_rotation == 0:
+        y_lo, y_hi = y0, y1
+        x_lo, x_hi = x0, x1
+    elif mea_rotation == 90:
+        x_lo, x_hi = x1, x0
+        y_lo, y_hi = y0, y1
+    elif mea_rotation == 180:
+        y_lo, y_hi = y1, y0
+        x_lo, x_hi = x1, x0
+    else:  # 270
+        x_lo, x_hi = x0, x1
+        y_lo, y_hi = y1, y0
+    if mea_flip_x:
+        x_lo, x_hi = x_hi, x_lo
+    if mea_flip_y:
+        y_lo, y_hi = y_hi, y_lo
 
     e_rows = [e["row"] for e in electrodes]
     e_cols = [e["col"] for e in electrodes]
@@ -860,10 +929,15 @@ def align_electrodes_to_spatial(
 
     result = []
     for e in electrodes:
-        mea_coord = np.array([
-            row_lo + (e["row"] - r_min) / r_span * (row_hi - row_lo),
-            col_lo + (e["col"] - c_min) / c_span * (col_hi - col_lo),
-        ])
+        row_frac = (e["row"] - r_min) / r_span
+        col_frac = (e["col"] - c_min) / c_span
+        if row_tracks_x:
+            x_val = x_lo + row_frac * (x_hi - x_lo)
+            y_val = y_lo + col_frac * (y_hi - y_lo)
+        else:
+            y_val = y_lo + row_frac * (y_hi - y_lo)
+            x_val = x_lo + col_frac * (x_hi - x_lo)
+        mea_coord = np.array([y_val, x_val])
         sp = mat @ mea_coord + off  # (row, col) in Spatial image pixels
         result.append({**e, "x_sp": round(float(sp[1]), 1), "y_sp": round(float(sp[0]), 1)})
 

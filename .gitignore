@@ -7,3 +7,6 @@ dist/
 
 # Experiment data — points at KAIRNS_DATA_ROOT, never lives in the repo
 /data/
+
+# Local machine settings (currently: last-picked data directory)
+/.kairns_config.json

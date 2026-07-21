@@ -24,7 +24,7 @@ import time
 
 from flask import Flask
 
-from kairns.routes import kairns, _KAIRNS_SRC
+from kairns.routes import kairns, _KAIRNS_SRC, set_webview_window
 
 
 def _free_port() -> int:
@@ -82,7 +82,8 @@ def main() -> None:
     _wait_for_server(port)
 
     import webview
-    webview.create_window("Kairns", url, width=1440, height=920, min_size=(1024, 700))
+    window = webview.create_window("Kairns", url, width=1440, height=920, min_size=(1024, 700))
+    set_webview_window(window)  # lets the landing page's "Browse…" data-dir picker use this window
     webview.start()
 
 

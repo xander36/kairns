@@ -463,15 +463,15 @@ def _source_path(path: Path) -> Path:
     return cache_path
 
 
-def serve_image(path: Path, flip_x: bool = False, flip_y: bool = False) -> tuple[bytes, str]:
-    if not flip_x and not flip_y:
+def serve_image(path: Path, rotation: int = 0, flip_x: bool = False, flip_y: bool = False) -> tuple[bytes, str]:
+    if not rotation and not flip_x and not flip_y:
         suffix = path.suffix.lower()
         if suffix in (".tif", ".tiff"):
             return _source_path(path).read_bytes(), "image/jpeg"
         mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
                 ".bmp": "image/bmp", ".gif": "image/gif"}.get(suffix, "application/octet-stream")
         return path.read_bytes(), mime
-    img = _load_flipped(path, flip_x, flip_y).convert("RGB")
+    img = _load_flipped(path, rotation, flip_x, flip_y).convert("RGB")
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=_TIFF_CACHE_QUALITY)
     return buf.getvalue(), "image/jpeg"
@@ -543,21 +543,76 @@ def save_edited_image(orig_path: Path, strokes: list[dict]) -> Path:
     return target
 
 
-# ── flip helpers ──────────────────────────────────────────────────────────────
+# ── flip/rotate helpers ─────────────────────────────────────────────────────
+#
+# rotation is one of 0/90/180/270, meaning degrees CLOCKWISE — the public
+# convention used everywhere (UI button, wizardState, query params). PIL's
+# Image.Transpose.ROTATE_90 is actually 90° COUNTER-clockwise, so the public
+# "rotate 90° CW" maps to PIL's ROTATE_270 and vice versa — get this backwards
+# and every rotated image comes out mirrored across the diagonal instead of
+# rotated. Composition order is always rotate-first-then-flip, applying flip
+# to the already-rotated canvas — every coordinate-transform helper below
+# (_rotate_point/_transform_point) must use this exact same order or the
+# server-computed pixels and the server-computed coordinates (electrode
+# positions, spot positions) would silently diverge.
 
-def _load_flipped(path: Path, flip_x: bool, flip_y: bool):
-    """Open an image and apply session-only X/Y reflections.
+_ROTATE_CW_TO_PIL = None  # populated lazily in _load_flipped (needs PIL.Image imported first)
 
-    flip_x mirrors left-right, flip_y mirrors top-bottom. Order doesn't matter.
+
+def _load_flipped(path: Path, rotation: int = 0, flip_x: bool = False, flip_y: bool = False):
+    """Open an image and apply session-only rotation + X/Y reflections.
+
+    rotation is degrees clockwise (0/90/180/270), applied first; flip_x
+    mirrors left-right and flip_y mirrors top-bottom, both applied to the
+    already-rotated canvas. flip_x/flip_y order relative to each other
+    doesn't matter (independent axes); rotation must come first.
     """
     from PIL import Image
+    global _ROTATE_CW_TO_PIL
+    if _ROTATE_CW_TO_PIL is None:
+        _ROTATE_CW_TO_PIL = {
+            90: Image.Transpose.ROTATE_270,
+            180: Image.Transpose.ROTATE_180,
+            270: Image.Transpose.ROTATE_90,
+        }
     img = Image.open(_source_path(path))
     img.load()
+    if rotation:
+        img = img.transpose(_ROTATE_CW_TO_PIL[rotation])
     if flip_x:
         img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
     if flip_y:
         img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
     return img
+
+
+def _rotate_point(x: float, y: float, w: int, h: int, rotation: int) -> tuple[float, float, int, int]:
+    """Rotate point (x,y) in a WxH canvas clockwise by rotation (0/90/180/270),
+    returning (x2, y2, w2, h2) for the new (possibly axis-swapped) canvas.
+    Top-left origin, y-down — matches this codebase's existing pixel
+    convention (see _transform_point below)."""
+    if rotation == 90:
+        return h - y, x, h, w
+    if rotation == 180:
+        return w - x, h - y, w, h
+    if rotation == 270:
+        return y, w - x, h, w
+    return x, y, w, h
+
+
+def _transform_point(x: float, y: float, w: int, h: int,
+                      rotation: int, flip_x: bool, flip_y: bool) -> tuple[float, float]:
+    """Rotate-then-flip a point in an image's own pixel space to match
+    _load_flipped()'s pixel transform of that same image — same convention
+    as the single-capture explore view's client-side mirror in browser.js's
+    loadExploreSpots(), just computed server-side here since two spot sets
+    are being merged."""
+    x, y, w, h = _rotate_point(x, y, w, h, rotation)
+    if flip_x:
+        x = w - x
+    if flip_y:
+        y = h - y
+    return x, y
 
 
 _STEP_MAX_PX = 520  # max side length for step images sent to browser
@@ -605,20 +660,21 @@ _align_cache: dict[tuple, dict] = {}
 
 
 def _align_cache_key(mea_path: Path, spatial_path: Path,
-                      mea_flip_x: bool, mea_flip_y: bool,
-                      spatial_flip_x: bool, spatial_flip_y: bool) -> tuple:
+                      mea_rotation: int, mea_flip_x: bool, mea_flip_y: bool,
+                      spatial_rotation: int, spatial_flip_x: bool, spatial_flip_y: bool) -> tuple:
     return (
-        str(mea_path.resolve()), bool(mea_flip_x), bool(mea_flip_y),
-        str(spatial_path.resolve()), bool(spatial_flip_x), bool(spatial_flip_y),
+        str(mea_path.resolve()), int(mea_rotation), bool(mea_flip_x), bool(mea_flip_y),
+        str(spatial_path.resolve()), int(spatial_rotation), bool(spatial_flip_x), bool(spatial_flip_y),
     )
 
 
 def get_cached_alignment(mea_path: Path, spatial_path: Path,
-                          mea_flip_x: bool, mea_flip_y: bool,
-                          spatial_flip_x: bool, spatial_flip_y: bool,
+                          mea_rotation: int, mea_flip_x: bool, mea_flip_y: bool,
+                          spatial_rotation: int, spatial_flip_x: bool, spatial_flip_y: bool,
                           method: str = "snug") -> dict | None:
     cached = _align_cache.get(_align_cache_key(
-        mea_path, spatial_path, mea_flip_x, mea_flip_y, spatial_flip_x, spatial_flip_y
+        mea_path, spatial_path, mea_rotation, mea_flip_x, mea_flip_y,
+        spatial_rotation, spatial_flip_x, spatial_flip_y
     ))
     if cached is None:
         return None
@@ -630,26 +686,27 @@ def get_cached_alignment(mea_path: Path, spatial_path: Path,
 
 
 def save_manual_alignment(mea_path: Path, spatial_path: Path,
-                           mea_flip_x: bool, mea_flip_y: bool,
-                           spatial_flip_x: bool, spatial_flip_y: bool,
+                           mea_rotation: int, mea_flip_x: bool, mea_flip_y: bool,
+                           spatial_rotation: int, spatial_flip_x: bool, spatial_flip_y: bool,
                            angle: float, scale_t1: float,
                            canvas_tx: float, canvas_ty: float) -> tuple:
     """Compute and cache a user-driven manual alignment (see
     manual_alignment_from_canvas) under _align_cache's "manual" slot,
     alongside "snug"/"gpa". Normally reuses the masks Step 2's pipeline
-    already cached for this exact (path, flip) combination, but recomputes
-    them fresh if that entry isn't resident — this app runs multiple
-    gunicorn workers with independent memory, so "Step 2 ran" and "this
-    worker's _align_cache has the masks" aren't the same thing; without this,
-    a manual-alignment POST landing on a worker that didn't serve Step 2's
-    pipeline would fail with a misleading "run Step 2 first" even though it
-    just was. Returns the (angle, scale, tx, ty, fit) tuple written.
+    already cached for this exact (path, rotation, flip) combination, but
+    recomputes them fresh if that entry isn't resident — this app runs
+    multiple gunicorn workers with independent memory, so "Step 2 ran" and
+    "this worker's _align_cache has the masks" aren't the same thing; without
+    this, a manual-alignment POST landing on a worker that didn't serve
+    Step 2's pipeline would fail with a misleading "run Step 2 first" even
+    though it just was. Returns the (angle, scale, tx, ty, fit) tuple written.
     """
-    key = _align_cache_key(mea_path, spatial_path, mea_flip_x, mea_flip_y, spatial_flip_x, spatial_flip_y)
+    key = _align_cache_key(mea_path, spatial_path, mea_rotation, mea_flip_x, mea_flip_y,
+                            spatial_rotation, spatial_flip_x, spatial_flip_y)
     entry = _align_cache.get(key)
     if entry is None:
-        mea_mask = compute_mask(_load_flipped(mea_path, mea_flip_x, mea_flip_y), image_type="mea") > 0.5
-        spatial_mask = compute_mask(_load_flipped(spatial_path, spatial_flip_x, spatial_flip_y), image_type="spatial") > 0.5
+        mea_mask = compute_mask(_load_flipped(mea_path, mea_rotation, mea_flip_x, mea_flip_y), image_type="mea") > 0.5
+        spatial_mask = compute_mask(_load_flipped(spatial_path, spatial_rotation, spatial_flip_x, spatial_flip_y), image_type="spatial") > 0.5
         entry = {"mea_mask": mea_mask, "spatial_mask": spatial_mask, "alignments": {}}
         _cache_put(_align_cache, key, entry)
     alignment = manual_alignment_from_canvas(
@@ -660,8 +717,8 @@ def save_manual_alignment(mea_path: Path, spatial_path: Path,
 
 
 def serve_pipeline_data_stream(mea_path: Path | None, spatial_path: Path,
-                                 mea_flip_x: bool = False, mea_flip_y: bool = False,
-                                 spatial_flip_x: bool = False, spatial_flip_y: bool = False):
+                                 mea_rotation: int = 0, mea_flip_x: bool = False, mea_flip_y: bool = False,
+                                 spatial_rotation: int = 0, spatial_flip_x: bool = False, spatial_flip_y: bool = False):
     """Yield NDJSON lines for the incremental pipeline view.
 
     MEA's pipeline steps are streamed first (so the user can review them
@@ -674,7 +731,7 @@ def serve_pipeline_data_stream(mea_path: Path | None, spatial_path: Path,
     """
     try:
         if mea_path is not None:
-            mea_img = _load_flipped(mea_path, mea_flip_x, mea_flip_y).convert("RGB")
+            mea_img = _load_flipped(mea_path, mea_rotation, mea_flip_x, mea_flip_y).convert("RGB")
             mea_steps, mea_mask = compute_pipeline_photos(mea_img, image_type="mea")
             for i, (label, im) in enumerate(mea_steps):
                 yield json.dumps({
@@ -683,7 +740,7 @@ def serve_pipeline_data_stream(mea_path: Path | None, spatial_path: Path,
                 }) + "\n"
             yield json.dumps({"type": "side_done", "side": "mea"}) + "\n"
 
-        spatial_img = _load_flipped(spatial_path, spatial_flip_x, spatial_flip_y).convert("RGB")
+        spatial_img = _load_flipped(spatial_path, spatial_rotation, spatial_flip_x, spatial_flip_y).convert("RGB")
         spatial_steps, spatial_mask = compute_pipeline_photos(spatial_img, image_type="spatial")
         for i, (label, im) in enumerate(spatial_steps):
             yield json.dumps({
@@ -730,7 +787,8 @@ def serve_pipeline_data_stream(mea_path: Path | None, spatial_path: Path,
         # Hand the exact masks + transforms computed above forward to Step 3, so
         # align_electrodes_to_spatial reuses them rather than recomputing.
         _cache_put(_align_cache, _align_cache_key(
-            mea_path, spatial_path, mea_flip_x, mea_flip_y, spatial_flip_x, spatial_flip_y
+            mea_path, spatial_path, mea_rotation, mea_flip_x, mea_flip_y,
+            spatial_rotation, spatial_flip_x, spatial_flip_y
         ), {
             "mea_mask":     mea_mask,
             "spatial_mask": spatial_mask,
@@ -767,29 +825,30 @@ _cloupe_align_cache: dict[tuple, dict] = {}
 
 
 def _cloupe_align_cache_key(img_a_path: Path, img_b_path: Path,
-                             a_flip_x: bool = False, a_flip_y: bool = False,
-                             b_flip_x: bool = False, b_flip_y: bool = False) -> tuple:
+                             a_rotation: int = 0, a_flip_x: bool = False, a_flip_y: bool = False,
+                             b_rotation: int = 0, b_flip_x: bool = False, b_flip_y: bool = False) -> tuple:
     return (
-        str(img_a_path.resolve()), bool(a_flip_x), bool(a_flip_y),
-        str(img_b_path.resolve()), bool(b_flip_x), bool(b_flip_y),
+        str(img_a_path.resolve()), int(a_rotation), bool(a_flip_x), bool(a_flip_y),
+        str(img_b_path.resolve()), int(b_rotation), bool(b_flip_x), bool(b_flip_y),
     )
 
 
 def serve_cloupe_align_stream(img_a_path: Path, img_b_path: Path,
-                               a_flip_x: bool = False, a_flip_y: bool = False,
-                               b_flip_x: bool = False, b_flip_y: bool = False):
+                               a_rotation: int = 0, a_flip_x: bool = False, a_flip_y: bool = False,
+                               b_rotation: int = 0, b_flip_x: bool = False, b_flip_y: bool = False):
     """Yield NDJSON lines for the two-capture footprint-alignment pipeline.
 
     Mirrors serve_pipeline_data_stream's step-by-step shape, but both sides
     use image_type="spatial" (color detection) since both are Spatial
     reference photos, and the only alignment method offered is GPA.
 
-    a_flip_x/a_flip_y/b_flip_x/b_flip_y: session-only reflections applied
-    before mask extraction, same as the MEA↔Spatial pipeline's flip checkboxes
-    — independent captures can be scanned in different orientations.
+    a_rotation/a_flip_x/a_flip_y/b_rotation/b_flip_x/b_flip_y: session-only
+    rotation + reflections applied before mask extraction, same as the
+    MEA↔Spatial pipeline's rotate/flip controls — independent captures can
+    be scanned in different orientations.
     """
     try:
-        img_a = _load_flipped(img_a_path, a_flip_x, a_flip_y).convert("RGB")
+        img_a = _load_flipped(img_a_path, a_rotation, a_flip_x, a_flip_y).convert("RGB")
         steps_a, mask_a = compute_pipeline_photos(img_a, image_type="spatial")
         for i, (label, im) in enumerate(steps_a):
             yield json.dumps({
@@ -798,7 +857,7 @@ def serve_cloupe_align_stream(img_a_path: Path, img_b_path: Path,
             }) + "\n"
         yield json.dumps({"type": "side_done", "side": "a"}) + "\n"
 
-        img_b = _load_flipped(img_b_path, b_flip_x, b_flip_y).convert("RGB")
+        img_b = _load_flipped(img_b_path, b_rotation, b_flip_x, b_flip_y).convert("RGB")
         steps_b, mask_b = compute_pipeline_photos(img_b, image_type="spatial")
         for i, (label, im) in enumerate(steps_b):
             yield json.dumps({
@@ -822,7 +881,7 @@ def serve_cloupe_align_stream(img_a_path: Path, img_b_path: Path,
         )
 
         _cache_put(_cloupe_align_cache, _cloupe_align_cache_key(
-            img_a_path, img_b_path, a_flip_x, a_flip_y, b_flip_x, b_flip_y
+            img_a_path, img_b_path, a_rotation, a_flip_x, a_flip_y, b_rotation, b_flip_x, b_flip_y
         ), {
             "mask_a": mask_a_bool, "mask_b": mask_b_bool, "alignment": align,
         })
@@ -840,25 +899,26 @@ def serve_cloupe_align_stream(img_a_path: Path, img_b_path: Path,
 
 
 def _cloupe_align_transform(img_a_path: Path, img_b_path: Path,
-                             a_flip_x: bool = False, a_flip_y: bool = False,
-                             b_flip_x: bool = False, b_flip_y: bool = False):
-    """(mat, off, fit) mapping a point in capture B's (flipped) pixel space to
-    capture A's (flipped) pixel space, using a cached alignment from
-    serve_cloupe_align_stream if one was already computed for this image pair
-    + flip combination, else computing it fresh."""
-    cache_key = _cloupe_align_cache_key(img_a_path, img_b_path, a_flip_x, a_flip_y, b_flip_x, b_flip_y)
+                             a_rotation: int = 0, a_flip_x: bool = False, a_flip_y: bool = False,
+                             b_rotation: int = 0, b_flip_x: bool = False, b_flip_y: bool = False):
+    """(mat, off, fit) mapping a point in capture B's (rotated+flipped) pixel
+    space to capture A's (rotated+flipped) pixel space, using a cached
+    alignment from serve_cloupe_align_stream if one was already computed for
+    this image pair + rotation/flip combination, else computing it fresh."""
+    cache_key = _cloupe_align_cache_key(img_a_path, img_b_path, a_rotation, a_flip_x, a_flip_y,
+                                         b_rotation, b_flip_x, b_flip_y)
     cached = _cloupe_align_cache.get(cache_key)
     if cached is not None:
         mask_a, mask_b, alignment = cached["mask_a"], cached["mask_b"], cached["alignment"]
     else:
-        img_a = _load_flipped(img_a_path, a_flip_x, a_flip_y).convert("RGB")
-        img_b = _load_flipped(img_b_path, b_flip_x, b_flip_y).convert("RGB")
+        img_a = _load_flipped(img_a_path, a_rotation, a_flip_x, a_flip_y).convert("RGB")
+        img_b = _load_flipped(img_b_path, b_rotation, b_flip_x, b_flip_y).convert("RGB")
         mask_a = compute_mask(img_a, image_type="spatial") > 0.5
         mask_b = compute_mask(img_b, image_type="spatial") > 0.5
         alignment = _find_alignment_gpa(mask_b, mask_a)
         # Computed fresh (e.g. /api/cloupe_merge_spots called without a prior
         # /api/cloupe_align_stream run) — cache it so a repeat call for the
-        # same image pair + flip combo doesn't redo this ~2s computation.
+        # same image pair + rotation/flip combo doesn't redo this ~2s computation.
         _cache_put(_cloupe_align_cache, cache_key, {
             "mask_a": mask_a, "mask_b": mask_b, "alignment": alignment,
         })
@@ -872,28 +932,17 @@ def _cloupe_align_transform(img_a_path: Path, img_b_path: Path,
     return mat, off, float(fit)
 
 
-def _flip_point(x: float, y: float, w: int, h: int, flip_x: bool, flip_y: bool) -> tuple[float, float]:
-    """Mirror a point in an image's own pixel space to match _load_flipped()'s
-    reflection of that same image — same convention as the single-capture
-    explore view's `expSpots.forEach(s => s.x = expSpatialW - s.x)`, just
-    computed server-side here since two spot sets are being merged."""
-    if flip_x:
-        x = w - x
-    if flip_y:
-        y = h - y
-    return x, y
-
-
 def merged_cloupe_spots(cloupe_a: Path, cloupe_b: Path, img_a_path: Path, img_b_path: Path,
-                         a_flip_x: bool = False, a_flip_y: bool = False,
-                         b_flip_x: bool = False, b_flip_y: bool = False,
+                         a_rotation: int = 0, a_flip_x: bool = False, a_flip_y: bool = False,
+                         b_rotation: int = 0, b_flip_x: bool = False, b_flip_y: bool = False,
                          root: Path | None = None) -> dict:
     """Combine two cloupes' spot sets into capture A's pixel space.
 
-    a_flip_x/a_flip_y/b_flip_x/b_flip_y: reflections applied to each capture's
-    own reference photo before alignment (see serve_cloupe_align_stream) — a
-    spot's own cloupe-native coordinates are mirrored to match, or the photo
-    and its spots would drift apart under any flip.
+    a_rotation/a_flip_x/a_flip_y/b_rotation/b_flip_x/b_flip_y: rotation +
+    reflections applied to each capture's own reference photo before
+    alignment (see serve_cloupe_align_stream) — a spot's own cloupe-native
+    coordinates are transformed to match, or the photo and its spots would
+    drift apart under any rotation/flip.
 
     Clustering is dropped entirely in two-capture mode — each cloupe's
     "Graph-based" clustering is an independent run with its own cluster-id
@@ -906,30 +955,37 @@ def merged_cloupe_spots(cloupe_a: Path, cloupe_b: Path, img_a_path: Path, img_b_
     root = root or ROOT
     spots_a = _load_cloupe_spots(cloupe_a)
     spots_b = _load_cloupe_spots(cloupe_b)
-    mat, off, fit = _cloupe_align_transform(img_a_path, img_b_path, a_flip_x, a_flip_y, b_flip_x, b_flip_y)
+    mat, off, fit = _cloupe_align_transform(img_a_path, img_b_path, a_rotation, a_flip_x, a_flip_y,
+                                             b_rotation, b_flip_x, b_flip_y)
 
     from PIL import Image as _PIL
     with _PIL.open(img_a_path) as im:
-        img_a_w, img_a_h = im.size
+        raw_a_w, raw_a_h = im.size
     with _PIL.open(img_b_path) as im:
-        img_b_w, img_b_h = im.size
+        raw_b_w, raw_b_h = im.size
+    # Reported/displayed dims are the post-rotation (possibly axis-swapped)
+    # ones — the frontend's canvas-extent source of truth — while the raw
+    # (pre-rotation) dims feed _transform_point below, which does its own
+    # rotation internally via _rotate_point.
+    img_a_w, img_a_h = (raw_a_h, raw_a_w) if a_rotation in (90, 270) else (raw_a_w, raw_a_h)
+    img_b_w, img_b_h = (raw_b_h, raw_b_w) if b_rotation in (90, 270) else (raw_b_w, raw_b_h)
 
     # Each spot carries both x/y (the shared, "warped-into-A" frame — used for
     # the projected/hero overlay, lasso, and MEA alignment) and x_native/y_native
-    # (that spot's own capture's un-warped coordinates, flip-mirrored to match
+    # (that spot's own capture's un-warped coordinates, rotated+flipped to match
     # its own photo — used by the Spatial side panel when it's showing that
     # capture's own reference tiff, via the Z slider). For capture A these are
-    # identical since A is never warped, only (optionally) flipped.
+    # identical since A is never warped, only (optionally) rotated/flipped.
     merged = []
     for i, s in enumerate(spots_a["spots"]):
-        nx, ny = _flip_point(s["x"], s["y"], img_a_w, img_a_h, a_flip_x, a_flip_y)
+        nx, ny = _transform_point(s["x"], s["y"], raw_a_w, raw_a_h, a_rotation, a_flip_x, a_flip_y)
         merged.append({
             "barcode": s["barcode"], "source": "a", "src_idx": i,
             "x": round(nx, 1), "y": round(ny, 1),
             "x_native": round(nx, 1), "y_native": round(ny, 1),
         })
     for i, s in enumerate(spots_b["spots"]):
-        nx, ny = _flip_point(s["x"], s["y"], img_b_w, img_b_h, b_flip_x, b_flip_y)
+        nx, ny = _transform_point(s["x"], s["y"], raw_b_w, raw_b_h, b_rotation, b_flip_x, b_flip_y)
         pt = mat @ np.array([ny, nx]) + off
         merged.append({
             "barcode": s["barcode"], "source": "b", "src_idx": i,

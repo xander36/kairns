@@ -1,44 +1,77 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body {
-  font-family: system-ui, sans-serif; background: #111; color: #eee;
+  background: var(--bg); color: var(--text);
   height: 100vh; display: flex; flex-direction: column; overflow: hidden;
 }
 
+/* ── small utilities — replace what used to be one-off inline styles ── */
+.text-spatial  { color: var(--spatial); }
+.text-captureb { color: var(--captureb); }
+.text-mea      { color: var(--mea); }
+.text-muted    { color: var(--muted); }
+.text-dim      { color: var(--text-dim); }
+.text-lasso-uni   { color: var(--lasso-uni); }
+.text-lasso-loc   { color: var(--lasso-loc); }
+.text-lasso-ab    { color: var(--lasso-ab); }
+.text-lasso-zoneA { color: var(--lasso-zoneA); }
+.text-lasso-zoneB { color: var(--lasso-zoneB); }
+.legend-swatch.accent-spatial { background: var(--spatial); }
+.legend-swatch.accent-mea     { background: var(--mea); }
+/* Small toolbar-style buttons (lasso mode toggles, the sidebar/toolbar
+   "Clear"/"Reset" actions) — one consistent size instead of several
+   near-identical ad hoc ones (0.6/0.65rem, 1-2px/7-9px padding). */
+.btn-chip { font-size: 0.6rem; padding: 2px 9px; flex-shrink: 0; }
+/* Per-target lasso-mode-button accent (id-based since each button's id is
+   already unique and stable — see toggleLassoTarget() in browser.js). */
+#lasso-btn-uni   { border-color: var(--lasso-uni); }
+#lasso-btn-loc   { border-color: var(--lasso-loc); }
+#lasso-btn-ab    { border-color: var(--lasso-ab); }
+#lasso-btn-zoneA { border-color: var(--lasso-zoneA); }
+#lasso-btn-zoneB { border-color: var(--lasso-zoneB); }
+.gene-status-hint { font-size: 0.62rem; color: var(--muted); display: block; margin-bottom: 3px; }
+.label-xs  { font-size: 0.6rem; }
+.label-xxs { font-size: 0.58rem; }
+.exp-panel-label.with-controls { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.outline-toggle-label { font-size: 0.6rem; display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.outlines-legend { font-size: 0.6rem; align-items: center; gap: 8px; flex-shrink: 0; color: var(--text-dim); }
+.btn-link { display: inline-flex; align-items: center; text-decoration: none; margin: 0; }
+.visually-hidden-input { display: none; }
+.btn-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.full-width { width: 100%; }
+.pipe-align-header.spaced { margin-top: 16px; }
+.zslice-controls { align-items: center; gap: 6px; }
+.zslice-z-label { color: var(--captureb); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.08em; }
+.zslice-slider { width: 70px; }
+.zslice-value-label { font-size: 0.72rem; color: var(--captureb); min-width: 100px; display: inline-block; }
+.brw-slice-label { color: var(--muted); font-size: 0.8rem; }
+.exp-panel-label.left-align { text-align: left; padding: 0; }
+.legend-item { display: inline-flex; align-items: center; gap: 3px; }
+.exp-canvas-caption { font-size: 0.58rem; color: var(--muted); text-align: center; letter-spacing: 0.1em; text-transform: uppercase; }
+
 /* ── header ── */
 header {
-  background: #1a1a2e; padding: 8px 16px;
+  background: var(--surf); padding: 8px 16px;
   display: flex; align-items: center; gap: 12px;
-  border-bottom: 1px solid #333; flex-shrink: 0;
+  border-bottom: 1px solid var(--line); flex-shrink: 0;
 }
-header h1 { font-size: 1rem; font-weight: 600; color: #7eb8f7; white-space: nowrap; }
+header h1 { font-size: 1rem; font-weight: 600; color: var(--accent); white-space: nowrap; }
 select {
-  background: #222; color: #eee; border: 1px solid #444;
-  border-radius: 6px; padding: 4px 8px; font-size: 0.82rem; cursor: pointer;
+  background: var(--surf-2); color: var(--text); border: 1px solid var(--line);
+  border-radius: var(--radius-sm); padding: 4px 8px; font-size: 0.82rem; cursor: pointer;
 }
-select:focus { outline: none; border-color: #7eb8f7; }
-label { font-size: 0.8rem; color: #aaa; white-space: nowrap; }
-input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
-
-.btn {
-  flex-shrink: 0; background: #222; color: #888; border: 1px solid #444;
-  border-radius: 4px; padding: 4px 12px; cursor: pointer;
-  font-size: 0.82rem; white-space: nowrap; transition: color 0.15s, border-color 0.15s;
-}
-.btn:hover:not(:disabled) { border-color: #7eb8f7; color: #7eb8f7; }
-.btn.active  { border-color: #7eb8f7; color: #7eb8f7; }
-.btn:disabled { opacity: 0.4; cursor: default; }
-.btn-primary { border-color: #7eb8f7; color: #7eb8f7; font-weight: 600; padding: 8px 28px; font-size: 0.9rem; }
-.btn-primary:hover:not(:disabled) { background: rgba(126,184,247,0.12); }
+select:focus { outline: none; border-color: var(--accent); }
+label { font-size: 0.8rem; color: var(--text-dim); white-space: nowrap; }
+input[type=range] { accent-color: var(--accent); cursor: pointer; }
 
 /* ── shared wizard-step view ── */
 .wizard-view {
   flex: 1; display: none; flex-direction: column;
-  align-items: center; background: #0a0a14; overflow-y: auto; padding: 20px; gap: 16px;
+  align-items: center; background: var(--bg); overflow-y: auto; padding: 20px; gap: 16px;
 }
 .wizard-view.active { display: flex; }
 .wizard-step-label {
   font-size: 0.7rem; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase;
-  color: #555; text-align: center;
+  color: var(--muted); text-align: center;
 }
 
 /* ── select view (Step 1) ── */
@@ -57,11 +90,11 @@ input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
 .select-photos.mea-visible ~ .step1-notice,
 .select-photos.captureb-visible ~ .step1-notice {
   width: 100%; max-width: 900px; font-size: 0.78rem; line-height: 1.55;
-  color: #e0b56a; background: rgba(200,136,42,0.10); border: 1px solid rgba(200,136,42,0.35);
-  border-radius: 8px; padding: 12px 16px;
+  color: var(--warning); background: var(--warning-bg); border: 1px solid var(--warning-border);
+  border-radius: var(--radius-md); padding: 12px 16px;
   display: block;
 }
-.step1-notice strong { color: #f0c580; }
+.step1-notice strong { color: var(--warning); }
 .step1-notice ul { margin: 6px 0 0 18px; }
 .step1-notice li + li { margin-top: 4px; }
 /* ST-primary layout: single column by default; grows as MEA/Capture B are toggled on */
@@ -83,14 +116,23 @@ input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
 
 .select-photo-card {
   display: flex; flex-direction: column; align-items: center; gap: 10px;
-  background: #0d0d1e; border: 1px solid #1e1e38; border-radius: 8px; padding: 14px;
+  background: var(--surf); border: 1px solid var(--line); border-radius: var(--radius-md); padding: 14px;
 }
 .select-photo-header { font-size: 0.78rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
+.select-photo-header.accent-spatial  { color: var(--spatial); }
+.select-photo-header.accent-captureb { color: var(--captureb); }
+.select-photo-header.accent-mea      { color: var(--mea); }
+.select-photo-header .subtle { font-size: 0.65rem; color: var(--muted); font-weight: 400; text-transform: none; letter-spacing: 0; }
 .img-select { width: 100%; }
 .select-img-wrap {
   width: 100%; display: flex; align-items: center; justify-content: center;
-  background: #050510; border-radius: 6px; overflow: hidden; min-height: 200px;
+  background: var(--surf-2); border-radius: var(--radius-sm); overflow: hidden; min-height: 200px;
 }
+/* NOTE: no color/background/border added to .select-img itself — its inline
+   `transform` is owned wholesale by _applyFlipPreview()/cycleRotation() in
+   browser.js (scaleX/scaleY/rotate order deliberately matches the server's
+   pixel-transform order); a competing CSS transform here would be silently
+   clobbered every time the wizard refreshes the preview. */
 .select-img { max-width: 100%; max-height: 50vh; object-fit: contain; display: block; transition: transform 0.1s; }
 .flip-controls { display: flex; gap: 16px; min-height: 1.4em; align-items: center; }
 .flip-controls label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
@@ -98,28 +140,31 @@ input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
 /* MEA edge-sharpening pen tool — canvas sits exactly over the <img> via a
    shrink-wrapped relative stage, so pointer coords map 1:1 to image pixels
    with no transform math (see toggleMeaEditPen for why flip preview is
-   suspended while editing). */
+   suspended while editing). Positioning/overlay mechanics below are
+   load-bearing — do not add border/padding to .mea-edit-canvas itself (the
+   pointer-math assumes a zero-border canvas box) and do not change
+   .mea-edit-stage's position:relative/display:inline-block or the <img>'s
+   non-positioned status (stacking order depends on it). */
 .mea-edit-stage { position: relative; display: inline-block; max-width: 100%; max-height: 50vh; }
 .mea-edit-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
 .mea-edit-canvas.pen-off { pointer-events: none; }
 .mea-edit-canvas.pen-on { pointer-events: auto; cursor: crosshair; }
 .mea-edit-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 0.75rem; }
-.btn-small { font-size: 0.72rem; padding: 4px 9px; }
-.mea-edit-toggle-btn.mea-edit-on { color: #ff5f7e; border-color: #ff5f7e; }
-.mea-edit-size-wrap { display: flex; align-items: center; gap: 6px; color: #888; }
-.mea-edit-status { color: #4ade80; }
+.mea-edit-toggle-btn.mea-edit-on { color: var(--error); border-color: var(--error); }
+.mea-edit-size-wrap { display: flex; align-items: center; gap: 6px; color: var(--text-dim); }
+.mea-edit-status { color: var(--success); }
 /* MEA / Capture B toggle buttons */
-.mea-toggle-btn { font-size: 0.78rem; color: #555; border-color: #333; }
-.mea-toggle-btn.mea-on { color: #7eb8f7; border-color: #7eb8f7; }
-.captureb-toggle-btn { font-size: 0.78rem; color: #555; border-color: #333; }
-.captureb-toggle-btn.captureb-on { color: #b48cf0; border-color: #b48cf0; }
+.mea-toggle-btn { font-size: 0.78rem; color: var(--muted); border-color: var(--line); }
+.mea-toggle-btn.mea-on { color: var(--mea); border-color: var(--mea); }
+.captureb-toggle-btn { font-size: 0.78rem; color: var(--muted); border-color: var(--line); }
+.captureb-toggle-btn.captureb-on { color: var(--captureb); border-color: var(--captureb); }
 
 /* ── pipeline view ── */
 .pipe-topbar {
   flex-shrink: 0; display: flex; align-items: center; gap: 12px; width: 100%;
-  padding: 8px 14px; background: #0d0d1e; border-bottom: 1px solid #1e1e38;
+  padding: 8px 14px; background: var(--surf); border-bottom: 1px solid var(--line);
 }
-.pipe-title { font-size: 0.82rem; color: #555; flex: 1; text-align: center; letter-spacing: 0.06em; text-transform: uppercase; }
+.pipe-title { font-size: 0.82rem; color: var(--muted); flex: 1; text-align: center; letter-spacing: 0.06em; text-transform: uppercase; }
 
 #pipe-body { width: 100%; }
 
@@ -135,47 +180,47 @@ input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
   padding: 4px 0 8px; border-bottom: 2px solid;
   text-align: center;
 }
-.pipe-col:first-child .pipe-col-header { color: #7eb8f7; border-color: #7eb8f7; }
-.pipe-col:last-child  .pipe-col-header { color: #ffa028; border-color: #ffa028; }
+.pipe-col:first-child .pipe-col-header { color: var(--mea); border-color: var(--mea); }
+.pipe-col:last-child  .pipe-col-header { color: var(--spatial); border-color: var(--spatial); }
 
 .pipe-step { display: flex; flex-direction: column; gap: 5px; }
 .pipe-step-label {
-  font-size: 0.72rem; color: #7a8aaa; letter-spacing: 0.05em; text-transform: uppercase;
+  font-size: 0.72rem; color: var(--text-dim); letter-spacing: 0.05em; text-transform: uppercase;
   padding-left: 2px;
 }
 .pipe-step img {
-  width: 100%; border-radius: 6px; display: block;
-  border: 1px solid #1e2a3a;
+  width: 100%; border-radius: var(--radius-sm); display: block;
+  border: 1px solid var(--line);
 }
 
 .pipe-align-header {
   font-size: 0.7rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
-  color: #aaa; text-align: center; margin-bottom: 12px;
+  color: var(--text-dim); text-align: center; margin-bottom: 12px;
 }
 .pipe-final-section {
   max-width: 1400px; margin: 20px auto 0; width: 100%;
-  border-top: 1px solid #1e1e38; padding-top: 16px;
+  border-top: 1px solid var(--line); padding-top: 16px;
 }
 .pipe-final-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .pipe-final-cols.single { grid-template-columns: 1fr; max-width: 500px; margin: 0 auto; }
-.pipe-final-img { width: 100%; border-radius: 6px; border: 1px solid #1e2a3a; }
+.pipe-final-img { width: 100%; border-radius: var(--radius-sm); border: 1px solid var(--line); }
 .pipe-anim-canvas {
   width: 320px; height: 320px; max-width: 100%;
-  background: #06060f; border: 1px solid #1e2a3a; border-radius: 6px;
+  background: var(--surf-2); border: 1px solid var(--line); border-radius: var(--radius-sm);
 }
-.pipe-anim-stats { font-size: 0.75rem; color: #888; letter-spacing: 0.04em; }
-.pipe-continue-row { display: flex; justify-content: center; padding-top: 18px; }
+.pipe-anim-stats { font-size: 0.75rem; color: var(--text-dim); letter-spacing: 0.04em; font-family: var(--font-mono); }
+.pipe-continue-row { display: flex; justify-content: center; align-items: center; gap: 10px; padding-top: 18px; }
 .pipe-anim-row { display: flex; gap: 10px; align-items: center; }
 .pipe-score-bar-wrap {
-  width: 26px; height: 320px; max-height: 100%; background: #06060f;
-  border: 1px solid #1e2a3a; border-radius: 4px; position: relative; overflow: hidden;
+  width: 26px; height: 320px; max-height: 100%; background: var(--surf-2);
+  border: 1px solid var(--line); border-radius: var(--radius-sm); position: relative; overflow: hidden;
 }
 .pipe-score-bar-fill {
-  position: absolute; bottom: 0; left: 0; width: 100%; height: 0%; background: #e05050;
+  position: absolute; bottom: 0; left: 0; width: 100%; height: 0%; background: var(--error);
 }
 .pipe-score-bar-label {
   position: absolute; top: 4px; left: 0; width: 100%; text-align: center;
-  font-size: 0.6rem; color: #ccc; text-shadow: 0 1px 2px #000;
+  font-size: 0.6rem; color: var(--text); text-shadow: 0 1px 2px #000; font-family: var(--font-mono);
 }
 .pipe-trace-play-btn { margin-top: 4px; }
 .pipe-method-cols {
@@ -183,12 +228,12 @@ input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
   gap: 12px; margin-top: 8px; justify-content: center;
 }
 .pipe-method-card {
-  border: 1px solid #1e2a3a; border-radius: 8px; padding: 10px;
+  border: 1px solid var(--line); border-radius: var(--radius-md); padding: 10px;
   display: flex; flex-direction: column; align-items: center; gap: 8px;
 }
-.pipe-method-card.selected { border-color: #5a9de8; background: #0d1830; }
+.pipe-method-card.selected { border-color: var(--accent); background: var(--accent-wash); }
 .pipe-method-desc {
-  font-size: 0.68rem; color: #555; line-height: 1.45; text-align: center;
+  font-size: 0.68rem; color: var(--muted); line-height: 1.45; text-align: center;
   max-width: 280px; padding: 0 4px;
 }
 .pipe-method-use-btn { margin-top: 2px; }
@@ -196,23 +241,23 @@ input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
    the MEA layer onto the Spatial layer directly. */
 #pipe-manual-canvas { cursor: grab; touch-action: none; }
 #pipe-manual-canvas:active { cursor: grabbing; }
-.manual-align-controls { display: flex; flex-direction: column; gap: 8px; font-size: 0.72rem; color: #888; min-width: 150px; }
+.manual-align-controls { display: flex; flex-direction: column; gap: 8px; font-size: 0.72rem; color: var(--text-dim); min-width: 150px; }
 .manual-align-controls label { display: flex; flex-direction: column; gap: 3px; }
 .manual-align-controls input[type=range] { width: 100%; }
 .manual-align-label-row { display: flex; justify-content: space-between; align-items: baseline; }
-.manual-align-readout-val { color: #5a9de8; font-variant-numeric: tabular-nums; }
+.manual-align-readout-val { color: var(--accent); font-variant-numeric: tabular-nums; font-family: var(--font-mono); }
 .manual-align-btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
-.manual-align-status { min-height: 1.2em; color: #4ade80; }
+.manual-align-status { min-height: 1.2em; color: var(--success); }
 
 /* ── two-capture (cloupe × cloupe) alignment step ──
    Full wizard step (between Review and the MEA pipeline/Explore), styled to
    match the pipe-* classes below rather than duplicating that layout. */
-.cloupe-align-status { font-size: 0.78rem; color: #888; min-height: 1.2em; }
-.cloupe-align-status.ok  { color: #4ade80; }
-.cloupe-align-status.err { color: #f87171; }
+.cloupe-align-status { font-size: 0.78rem; color: var(--text-dim); min-height: 1.2em; text-align: center; margin-top: 12px; }
+.cloupe-align-status.ok  { color: var(--success); }
+.cloupe-align-status.err { color: var(--error); }
 /* Capture A/B accent colors, matching the Z slider and "A vs B" lasso mode elsewhere */
-#cloupe-align-a-col .pipe-col-header { color: #ffa028; border-color: #ffa028; }
-#cloupe-align-b-col .pipe-col-header { color: #b48cf0; border-color: #b48cf0; }
+#cloupe-align-a-col .pipe-col-header { color: var(--spatial); border-color: var(--spatial); }
+#cloupe-align-b-col .pipe-col-header { color: var(--captureb); border-color: var(--captureb); }
 
 /* ── review step (Step 1.5) ── */
 .review-photos {
@@ -223,25 +268,25 @@ input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
 
 /* ── explore view ── */
 #explore-view {
-  flex: 1; background: #07071a; display: none; flex-direction: column;
+  flex: 1; background: var(--bg); display: none; flex-direction: column;
   overflow: hidden;
 }
 #explore-view.active { display: flex; }
 .exp-topbar {
   flex-shrink: 0; height: 42px;
   display: flex; align-items: center; gap: 12px;
-  padding: 0 16px; background: #0d0d20; border-bottom: 1px solid #181830;
+  padding: 0 16px; background: var(--surf); border-bottom: 1px solid var(--line);
   position: sticky; top: 0; z-index: 2;
 }
-#exp-status { font-size: 0.75rem; color: #5a9de8; }
-.exp-topbar-hint { margin-left: auto; font-size: 0.68rem; color: #464660; }
+#exp-status { font-size: 0.75rem; color: var(--accent); }
+.exp-topbar-hint { margin-left: auto; font-size: 0.68rem; color: var(--muted); }
 .exp-mode-chip {
   font-size: 0.65rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
   padding: 2px 8px; border-radius: 10px; border: 1px solid;
   flex-shrink: 0;
 }
-.exp-mode-chip.st-only   { color: #ffa028; border-color: rgba(255,160,40,.3); background: rgba(255,160,40,.07); }
-.exp-mode-chip.st-plus-mea { color: #7eb8f7; border-color: rgba(126,184,247,.3); background: rgba(126,184,247,.07); }
+.exp-mode-chip.st-only   { color: var(--spatial); border-color: rgba(255,160,40,.3); background: rgba(255,160,40,.07); }
+.exp-mode-chip.st-plus-mea { color: var(--mea); border-color: rgba(126,184,247,.3); background: rgba(126,184,247,.07); }
 /* Hero + thumbnails: the combined overlay dominates on the left; MEA/Spatial
    form a wide reference column on the right; the detail panel is a drawer
    that slides up from the bottom (over the overlay) only once something
@@ -250,7 +295,7 @@ input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
 #exp-secondary-col {
   flex: 0 0 46%; display: flex; flex-direction: column; min-height: 0; min-width: 0;
 }
-#exp-secondary-col .exp-img-panel { border-right: none; border-bottom: 1px solid #181830; }
+#exp-secondary-col .exp-img-panel { border-right: none; border-bottom: 1px solid var(--line); }
 #exp-secondary-col .exp-img-panel:last-child { border-bottom: none; }
 #exp-anim-panel { flex: 0.7; }
 #exp-anim-wrap {
@@ -259,7 +304,7 @@ input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
 }
 #exp-anim-canvas {
   max-width: 100%; max-height: 100%;
-  background: #06060f; border: 1px solid #1e2a3a; border-radius: 6px;
+  background: var(--surf-2); border: 1px solid var(--line); border-radius: var(--radius-sm);
 }
 
 /* Image panels (MEA / Spatial) */
@@ -269,8 +314,15 @@ input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
 }
 .exp-panel-label {
   flex-shrink: 0; font-size: 0.6rem; text-transform: uppercase;
-  letter-spacing: 0.13em; color: #2e2e50; text-align: center;
+  letter-spacing: 0.13em; color: var(--muted); text-align: center;
 }
+/* Interactive-canvas wrappers below (#exp-canvas-wrap/#exp-spatial-wrap/
+   #exp-projected-wrap) are observed by a ResizeObserver and depend on an
+   unbroken min-height:0 flex chain up to #exp-main — load-bearing, not
+   cosmetic. The canvases themselves (#exp-canvas/#exp-spatial-canvas/
+   #exp-projected-canvas) must keep zero border/padding — their pointer math
+   scales clientX/Y by canvas.width/rect.width, which assumes the rendered
+   box has no border eating into that ratio. */
 #exp-canvas-wrap {
   flex: 1; display: flex; align-items: center; justify-content: center;
   position: relative; min-height: 0; overflow: hidden;
@@ -278,23 +330,26 @@ input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
 #exp-canvas { cursor: crosshair; display: block; }
 #exp-colorbar {
   flex-shrink: 0; display: flex; align-items: center; gap: 5px;
-  justify-content: center; font-size: 0.65rem; color: #333;
+  justify-content: center; font-size: 0.65rem; color: var(--muted);
 }
 #exp-spatial-wrap { flex: 1; position: relative; min-height: 0; overflow: hidden; }
+/* object-fit:contain is load-bearing — renderSpatialCanvas()/getSpatialDrawParams()
+   independently compute a matching "contain" box for the spot-dot overlay;
+   changing this decouples the photo from its dots. */
 #exp-spatial-img  { width: 100%; height: 100%; object-fit: contain; display: block; }
 #exp-spatial-canvas {
   position: absolute; top: 0; left: 0; width: 100%; height: 100%; cursor: crosshair;
 }
 #exp-cluster-legend {
   flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 4px 12px;
-  justify-content: center; font-size: 0.62rem; color: #555; padding-top: 1px;
+  justify-content: center; font-size: 0.62rem; color: var(--muted); padding-top: 1px;
 }
 .exp-legend-item { display: flex; align-items: center; gap: 4px; }
 .exp-legend-swatch { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 
 /* Projected panel — the combined MEA+Spatial overlay; the dominant "hero" view */
 #exp-projected-panel {
-  flex: 1; min-width: 0; border-right: 1px solid #181830;
+  flex: 1; min-width: 0; border-right: 1px solid var(--line);
   display: flex; flex-direction: column; min-height: 0;
   padding: 4px 6px; gap: 3px;
 }
@@ -311,8 +366,8 @@ input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
    alignment target for a foreign data format. */
 .bg-panel {
   display: none; position: absolute; top: 8px; right: 8px; z-index: 4;
-  width: 220px; background: rgba(10,10,22,0.94); border: 1px solid #26264a;
-  border-radius: 8px; padding: 10px 12px; gap: 8px; flex-direction: column;
+  width: 220px; background: rgba(18,18,42,0.94); border: 1px solid var(--line);
+  border-radius: var(--radius-md); padding: 10px 12px; gap: 8px; flex-direction: column;
   box-shadow: 0 6px 20px rgba(0,0,0,0.5);
 }
 .bg-panel.open { display: flex; }
@@ -323,85 +378,92 @@ input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
 .bg-panel-row-inline { display: flex; align-items: center; gap: 6px; }
 .bg-panel-lbl {
   display: flex; justify-content: space-between; align-items: baseline;
-  font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.1em; color: #5a6a9a;
+  font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted);
 }
-.bg-panel-lbl span:last-child { color: #7eb8f7; font-variant-numeric: tabular-nums; text-transform: none; letter-spacing: normal; }
+.bg-panel-lbl span:last-child { color: var(--accent); font-variant-numeric: tabular-nums; text-transform: none; letter-spacing: normal; font-family: var(--font-mono); }
 .bg-panel input[type=range] { width: 100%; }
-.bg-panel-check { font-size: 0.68rem; color: #aaa; display: flex; align-items: center; gap: 5px; cursor: pointer; }
+.bg-panel-check { font-size: 0.68rem; color: var(--text-dim); display: flex; align-items: center; gap: 5px; cursor: pointer; }
 
 /* Lasso sidebar — persistent narrow rail on the far left of the explore view */
 #exp-lasso-sidebar {
   flex: 0 0 230px; display: flex; flex-direction: column; min-height: 0;
-  border-right: 1px solid #181830; background: #08081a;
+  border-right: 1px solid var(--line); background: var(--surf-2);
 }
 #lasso-sidebar-head {
   flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
   padding: 5px 8px 4px;
 }
 #lasso-body { flex: 1; overflow-y: auto; padding: 3px 8px; position: relative; }
-#lasso-empty { font-size: 0.72rem; line-height: 1.65; color: #2e2e50; padding: 10px 2px; }
+#lasso-empty { font-size: 0.72rem; line-height: 1.65; color: var(--muted); padding: 10px 2px; }
 #lasso-summary { display: none; }
-#lasso-ab-section { display: none; border-top: 1px solid #0f0f1e; margin-top: 4px; padding-top: 4px; }
-#lasso-zone-section { display: none; border-top: 1px solid #0f0f1e; margin-top: 4px; padding-top: 4px; }
+#lasso-ab-section { display: none; border-top: 1px solid var(--line-soft); margin-top: 4px; padding-top: 4px; }
+#lasso-zone-section { display: none; border-top: 1px solid var(--line-soft); margin-top: 4px; padding-top: 4px; }
 #lasso-mode-select {
-  font-size: 0.62rem; background: #0d0d20; color: #aab; border: 1px solid #24244a;
-  border-radius: 3px; padding: 1px 3px; flex-shrink: 0;
+  font-size: 0.62rem; background: var(--surf); color: var(--text-dim); border: 1px solid var(--line);
+  border-radius: var(--radius-sm); padding: 1px 3px; flex-shrink: 0;
 }
 .lasso-region-head {
   display: flex; align-items: baseline; gap: 6px;
   font-size: 0.7rem; font-weight: 600; padding: 8px 0 3px; margin-top: 4px;
-  border-top: 1px solid #0f0f1e;
+  border-top: 1px solid var(--line-soft);
 }
 .lasso-region-head:first-child { border-top: none; margin-top: 0; padding-top: 4px; }
 .lasso-region-dot {
   display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
 }
-.lasso-region-dot.uni { background: #4488dd; }
-.lasso-region-dot.loc { background: #f0c040; }
-.lasso-region-dot.ab  { background: #5eead4; }
-.lasso-region-dot.zoneA { background: #ff6ec7; }
-.lasso-region-dot.zoneB { background: #a0e548; }
-.lasso-region-counts { font-size: 0.62rem; color: #444; font-weight: 400; margin-left: auto; }
-.lasso-no-data { font-size: 0.65rem; color: #2a2a4a; padding: 2px 0 4px; }
+/* Categorical set validated via the dataviz skill's palette validator (see
+   theme.css --lasso-*) — adjacent-pairs gate, since every dot always shows
+   alongside a direct text label. */
+.lasso-region-dot.uni { background: var(--lasso-uni); }
+.lasso-region-dot.loc { background: var(--lasso-loc); }
+.lasso-region-dot.ab  { background: var(--lasso-ab); }
+.lasso-region-dot.zoneA { background: var(--lasso-zoneA); }
+.lasso-region-dot.zoneB { background: var(--lasso-zoneB); }
+.lasso-region-counts { font-size: 0.62rem; color: var(--muted); font-weight: 400; margin-left: auto; font-family: var(--font-mono); }
+.lasso-no-data { font-size: 0.65rem; color: var(--muted); padding: 2px 0 4px; }
 .lasso-compare-lbl {
   display: flex; align-items: baseline; justify-content: space-between;
   font-size: 0.6rem; text-transform: uppercase; letter-spacing: 0.12em;
-  color: #2a2a4a; padding: 8px 0 4px; border-top: 1px solid #0f0f1e; margin-top: 2px;
+  color: var(--muted); padding: 8px 0 4px; border-top: 1px solid var(--line-soft); margin-top: 2px;
 }
-.lasso-compare-legend { display: flex; gap: 8px; font-size: 0.6rem; text-transform: none; letter-spacing: normal; color: #555; }
+.lasso-compare-legend { display: flex; gap: 8px; font-size: 0.6rem; text-transform: none; letter-spacing: normal; color: var(--muted); }
 .lasso-compare-legend span { display: flex; align-items: center; gap: 3px; }
 .lasso-compare-legend i { display: inline-block; width: 10px; height: 6px; border-radius: 1px; }
-.lasso-compare-legend i.uni { background: rgba(68,136,221,0.55); }
-.lasso-compare-legend i.loc { background: rgba(240,192,64,0.85); }
+.lasso-compare-legend i.uni { background: rgba(57,135,229,0.55); }
+.lasso-compare-legend i.loc { background: rgba(201,133,0,0.85); }
+/* ab-a/ab-b intentionally reuse the Spatial/Capture B modality accents (not
+   the lasso-ab categorical token) — "A"/"B" here mean Capture A / Capture B,
+   matching the same orange/purple identity used everywhere else in the app
+   for those two captures, not a 3rd unrelated hue. */
 .lasso-compare-legend i.ab-a { background: rgba(255,160,40,0.55); }
 .lasso-compare-legend i.ab-b { background: rgba(180,140,240,0.85); }
-.lasso-compare-legend i.zone-a { background: rgba(255,110,199,0.55); }
-.lasso-compare-legend i.zone-b { background: rgba(160,229,72,0.85); }
+.lasso-compare-legend i.zone-a { background: rgba(213,81,129,0.55); }
+.lasso-compare-legend i.zone-b { background: rgba(0,131,0,0.85); }
 #lasso-clip-warning {
-  display: none; font-size: 0.65rem; color: #c8882a;
-  background: rgba(200,136,42,0.12); border: 1px solid rgba(200,136,42,0.3);
-  border-radius: 3px; padding: 3px 6px; margin: 4px 0;
+  display: none; font-size: 0.65rem; color: var(--warning);
+  background: var(--warning-bg); border: 1px solid var(--warning-border);
+  border-radius: var(--radius-sm); padding: 3px 6px; margin: 4px 0;
 }
 #lasso-toast {
   position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%) translateY(12px);
-  background: #1e1a10; border: 1px solid #c8882a; color: #f0a840;
-  font-size: 0.78rem; padding: 7px 16px; border-radius: 6px;
+  background: #1e1a10; border: 1px solid var(--warning); color: var(--warning);
+  font-size: 0.78rem; padding: 7px 16px; border-radius: var(--radius-sm);
   box-shadow: 0 4px 18px rgba(0,0,0,0.6); pointer-events: none;
   opacity: 0; transition: opacity 0.2s, transform 0.2s; z-index: 999;
 }
 #lasso-toast.visible { opacity: 1; transform: translateX(-50%) translateY(0); }
-#lasso-gene-status { font-size: 0.6rem; text-transform: none; letter-spacing: normal; color: #444; }
+#lasso-gene-status { font-size: 0.6rem; text-transform: none; letter-spacing: normal; color: var(--muted); }
 .lasso-cluster-row {
-  display: flex; align-items: center; gap: 6px; padding: 3px 0; font-size: 0.7rem; color: #888;
+  display: flex; align-items: center; gap: 6px; padding: 3px 0; font-size: 0.7rem; color: var(--text-dim);
 }
 .lasso-cluster-name {
-  flex-shrink: 0; width: 74px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #777;
+  flex-shrink: 0; width: 74px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim);
 }
 .lasso-cluster-bar-track {
-  flex: 1; height: 5px; background: #141428; border-radius: 3px; overflow: hidden;
+  flex: 1; height: 5px; background: var(--surf-2); border-radius: var(--radius-sm); overflow: hidden;
 }
-.lasso-cluster-bar { display: block; height: 100%; border-radius: 3px; }
-.lasso-cluster-n { flex-shrink: 0; min-width: 26px; text-align: right; color: #555; font-variant-numeric: tabular-nums; }
+.lasso-cluster-bar { display: block; height: 100%; border-radius: var(--radius-sm); }
+.lasso-cluster-n { flex-shrink: 0; min-width: 26px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; font-family: var(--font-mono); }
 #lasso-gene-chart, #lasso-ab-gene-chart, #lasso-zone-gene-chart { width: 100%; display: block; margin-top: 4px; }
 .lasso-csv-btn { font-size: 0.6rem; padding: 3px 8px; margin-top: 6px; width: 100%; }
 
@@ -413,33 +475,35 @@ input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
 }
 #lasso-loading.active { display: flex; }
 .lasso-spinner {
-  width: 28px; height: 28px; border: 3px solid #1a1a35;
-  border-top-color: #5a9de8; border-radius: 50%;
+  width: 28px; height: 28px; border: 3px solid var(--line);
+  border-top-color: var(--accent); border-radius: 50%;
   animation: lasso-spin 0.75s linear infinite;
 }
 @keyframes lasso-spin { to { transform: rotate(360deg); } }
-#lasso-loading-txt { font-size: 0.7rem; color: #5a9de8; }
+#lasso-loading-txt { font-size: 0.7rem; color: var(--accent); }
 
 /* Detail panel — a drawer that slides up from the bottom-left (over the overlay
-   panel) only once an electrode or spot is pinned; see updateDetailVisibility(). */
+   panel) only once an electrode or spot is pinned; see updateDetailVisibility().
+   left:230px/right:46% deliberately match #exp-lasso-sidebar's flex-basis and
+   #exp-secondary-col's flex-basis above — keep these three numbers in sync. */
 #exp-detail-panel {
   position: absolute; left: 230px; right: 46%; bottom: 0; height: 230px; z-index: 3;
   display: flex; flex-direction: column; min-width: 0; overflow: hidden;
-  background: #0d0d20; border-top: 1px solid #181830; border-right: 1px solid #181830;
+  background: var(--surf); border-top: 1px solid var(--line); border-right: 1px solid var(--line);
   box-shadow: 0 -10px 28px rgba(0,0,0,0.45);
   transform: translateY(100%); transition: transform 0.22s ease;
 }
 #exp-detail-panel.exp-detail-active { transform: translateY(0); }
 #exp-detail-header {
-  flex-shrink: 0; display: flex; gap: 0; border-bottom: 1px solid #181830;
+  flex-shrink: 0; display: flex; gap: 0; border-bottom: 1px solid var(--line);
 }
 .exp-detail-col {
   flex: 1; padding: 5px 12px; display: flex; flex-direction: column; gap: 1px;
 }
-.exp-detail-col + .exp-detail-col { border-left: 1px solid #181830; }
-.exp-detail-lbl { font-size: 0.58rem; text-transform: uppercase; letter-spacing: 0.12em; color: #3a5070; }
-.exp-detail-val { font-size: 0.8rem; color: #999; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#exp-detail-body { flex: 1; position: relative; min-height: 0; background: #05050f; }
+.exp-detail-col + .exp-detail-col { border-left: 1px solid var(--line); }
+.exp-detail-lbl { font-size: 0.58rem; text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); }
+.exp-detail-val { font-size: 0.8rem; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); }
+#exp-detail-body { flex: 1; position: relative; min-height: 0; background: var(--surf-2); }
 #exp-trace, #exp-gene-chart {
   position: absolute; inset: 0; width: 100%; height: 100%; display: none;
 }
@@ -447,12 +511,12 @@ input[type=range] { accent-color: #7eb8f7; cursor: pointer; }
    coding (and the pinned-electrode trace window) from one shared clock. */
 #exp-time-bar {
   flex-shrink: 0; display: flex; align-items: center; gap: 14px;
-  padding: 10px 20px; background: #0d0d20; border-bottom: 1px solid #181830;
+  padding: 10px 20px; background: var(--surf); border-bottom: 1px solid var(--line);
 }
 .exp-time-lbl {
   font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.18em;
-  color: #5a9de8; flex-shrink: 0;
+  color: var(--accent); flex-shrink: 0;
 }
-#exp-play-btn.exp-play-active { background: #5a9de8; color: #07071a; border-color: #5a9de8; }
-#exp-time-slider { flex: 1; accent-color: #5a9de8; cursor: pointer; height: 16px; }
-#exp-time-readout { min-width: 190px; text-align: right; font-size: 0.8rem; color: #5a9de8; }
+#exp-play-btn.exp-play-active { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+#exp-time-slider { flex: 1; accent-color: var(--accent); cursor: pointer; height: 16px; }
+#exp-time-readout { min-width: 190px; text-align: right; font-size: 0.8rem; color: var(--accent); font-family: var(--font-mono); }

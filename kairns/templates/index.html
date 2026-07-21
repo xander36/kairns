@@ -4,23 +4,21 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kairns — MEA × Spatial</title>
+<link rel="stylesheet" href="/static/theme.css">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-:root{
-  --bg:#0a0f1a;--surf:#111827;--line:#1e3a5f;
-  --text:#e2e8f0;--muted:#64748b;
-}
-html,body{min-height:100%;font:14px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;background:var(--bg);color:var(--text)}
+html,body{min-height:100%;line-height:1.5;background:var(--bg);color:var(--text)}
 body{
-  background:
-    radial-gradient(ellipse 60% 40% at 15% 10%,rgba(126,184,247,.06) 0%,transparent 60%),
-    radial-gradient(ellipse 50% 35% at 85% 80%,rgba(255,160,40,.05) 0%,transparent 55%),
-    var(--bg);
+  background-image:
+    linear-gradient(var(--line-soft) 1px,transparent 1px),
+    linear-gradient(90deg,var(--line-soft) 1px,transparent 1px);
+  background-size:32px 32px;
+  background-color:var(--bg);
   display:flex;flex-direction:column;align-items:center;padding:60px 24px 80px;
 }
 .back{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);text-decoration:none;margin-bottom:36px;align-self:flex-start;transition:color .12s}
 .back:hover{color:var(--text)}
-.site-tag{font-size:10px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);margin-bottom:10px;text-align:center}
+.site-tag{font-size:10px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:var(--accent);margin-bottom:10px;text-align:center}
 h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-align:center}
 .subtitle{font-size:13px;color:var(--muted);margin-bottom:52px;text-align:center}
 .wrap{width:100%;max-width:880px}
@@ -30,19 +28,11 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
   display:block;text-decoration:none;color:var(--text);
   background:var(--surf);
   border:1px solid var(--line);
-  border-left:4px solid var(--ac);
-  border-radius:14px;
+  border-radius:var(--radius-md);
   padding:24px 24px 20px;
   transition:transform .15s,box-shadow .15s;
-  position:relative;overflow:hidden;
-}
-.card::before{
-  content:'';position:absolute;inset:0;
-  background:linear-gradient(135deg,var(--ac-bg) 0%,transparent 55%);
-  opacity:0;transition:opacity .2s;pointer-events:none;
 }
 .card:hover{transform:translateY(-3px);box-shadow:0 14px 44px rgba(0,0,0,.5)}
-.card:hover::before{opacity:1}
 
 .tag{font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--ac);margin-bottom:10px}
 .name{font-size:20px;font-weight:700;letter-spacing:-.01em;margin-bottom:6px}
@@ -56,21 +46,14 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
 .data-dir-label{font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin-bottom:10px}
 .data-dir-row{display:flex;gap:8px;flex-wrap:wrap}
 .data-dir-row input[type=text]{
-  flex:1;min-width:240px;background:#0d1825;border:1px solid var(--line);border-radius:8px;
-  padding:8px 12px;color:var(--text);font-size:13px;outline:none;font-family:inherit;
+  flex:1;min-width:240px;background:var(--surf-2);border:1px solid var(--line);border-radius:var(--radius-sm);
+  padding:8px 12px;color:var(--text);font-size:13px;outline:none;font-family:var(--font-mono);
 }
-.data-dir-row input[type=text]:focus{border-color:#7eb8f7}
+.data-dir-row input[type=text]:focus{border-color:var(--accent)}
 .data-dir-row input[type=text]:disabled{opacity:.6}
-.btn-sm{
-  padding:8px 16px;border-radius:8px;border:1px solid var(--line);cursor:pointer;
-  font-size:12px;font-weight:700;letter-spacing:.02em;background:transparent;color:var(--text);
-  transition:border-color .15s,color .15s;
-}
-.btn-sm:hover{border-color:#7eb8f7;color:#7eb8f7}
-.btn-sm:disabled{opacity:.4;cursor:not-allowed;border-color:var(--line);color:var(--text)}
 .data-dir-status{font-size:11px;color:var(--muted);margin-top:8px;min-height:1.3em}
-.data-dir-status.ok{color:#4ade80}
-.data-dir-status.err{color:#f87171}
+.data-dir-status.ok{color:var(--success)}
+.data-dir-status.err{color:var(--error)}
 </style>
 </head>
 <body>
@@ -84,15 +67,15 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
     <div class="data-dir-label">Data Directory</div>
     <div class="data-dir-row">
       <input type="text" id="data-dir-input" spellcheck="false" placeholder="/path/to/your/data">
-      <button class="btn-sm" id="data-dir-save-btn">Save</button>
-      <button class="btn-sm" id="data-dir-browse-btn" style="display:none">Browse&hellip;</button>
+      <button class="btn btn-small" id="data-dir-save-btn">Save</button>
+      <button class="btn btn-small" id="data-dir-browse-btn" style="display:none">Browse&hellip;</button>
     </div>
     <div class="data-dir-status" id="data-dir-status"></div>
   </div>
 
   <div class="grid">
 
-    <a class="card" href="/browser/" style="--ac:#7eb8f7;--ac-bg:rgba(126,184,247,.05)">
+    <a class="card corner-frame" href="/browser/" style="--ac:#7eb8f7">
       <div class="tag">3-Step Wizard</div>
       <div class="name">Launch Browser</div>
       <div class="desc">Select an experiment, review the automated tissue-segmentation pipeline and choose an alignment method (Snug-Fit Search or Generalized Procrustes), then explore co-registered MEA electrode activity alongside Visium spatial transcriptomics &mdash; mask overlays, voltage traces, gene expression, and lasso-based region comparison.</div>
@@ -102,7 +85,7 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
       <span class="arrow">&#8594;</span>
     </a>
 
-    <a class="card" href="/onboard/" style="--ac:#4ade80;--ac-bg:rgba(74,222,128,.05)">
+    <a class="card corner-frame" href="/onboard/" style="--ac:#4ade80">
       <div class="tag">Data Ingest</div>
       <div class="name">Onboard Experiments</div>
       <div class="desc">Review experiment folders found under the data directory and confirm which photo pairs with the MEA recording and which pairs with the Spatial data &mdash; an experiment only appears in the browser's Step 1 once it's been onboarded.</div>

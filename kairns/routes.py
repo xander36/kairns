@@ -116,6 +116,10 @@ _HTML = (_KAIRNS_STATIC / "browser.html").read_text(encoding="utf-8").replace("%
 _HTML_BYTES = _HTML.encode("utf-8")
 _BROWSER_JS_BYTES = (_KAIRNS_STATIC / "browser.js").read_bytes()
 _BROWSER_CSS_BYTES = (_KAIRNS_STATIC / "browser.css").read_bytes()
+# Shared design tokens (colors/radius/font/button+badge/legend-swatch) — linked
+# from index.html, onboard.html, and browser.html alike, so the three surfaces
+# draw from one palette instead of three independently-invented ones.
+_THEME_CSS_BYTES = (_KAIRNS_STATIC / "theme.css").read_bytes()
 
 
 def _validate_path(p: Path) -> Path:
@@ -209,6 +213,11 @@ def browser_js():
 @kairns.route("/static/browser.css")
 def browser_css():
     return Response(_BROWSER_CSS_BYTES, content_type="text/css; charset=utf-8")
+
+
+@kairns.route("/static/theme.css")
+def theme_css():
+    return Response(_THEME_CSS_BYTES, content_type="text/css; charset=utf-8")
 
 
 @kairns.route("/api/experiments")

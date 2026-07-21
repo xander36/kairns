@@ -1,0 +1,122 @@
+/* Kairns — shared design tokens + a few truly shared components.
+   Linked (before each page's own stylesheet/<style> block) from index.html,
+   onboard.html, and browser.html.
+
+   Design direction: an "instrument panel" identity distinct from generic
+   dashboard defaults — a neutral graphite base (not a blue-tinted navy), one
+   brand accent reserved for the app's own UI chrome (buttons/focus/links)
+   that is deliberately NOT the same hue as any data-modality color, a
+   sharper/smaller radius scale, monospace for data-ish readouts, and real
+   button hierarchy (solid primary vs outline secondary) instead of one
+   uniform outline style for every action.
+
+   NOTHING here overrides layout/positioning mechanics — those live entirely
+   in browser.css and are untouched by this file (canvas sizing, flex
+   min-height chains, the MEA pen-tool overlay, etc. all depend on rules
+   this file never touches). */
+
+html { font-size: 14px; }
+body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; }
+
+:root {
+  /* base — neutral graphite, not the blue-tinted navy every AI-generated
+     dark dashboard defaults to */
+  --bg:        #0d0d10;
+  --surf:      #18181c;  /* raised panel / card / topbar surface */
+  --surf-2:    #09090b;  /* recessed well — image wraps, canvases, sidebars */
+  --line:      #2b2b32;  /* borders */
+  --line-soft: #1c1c22;  /* subtle dividers within a surface */
+
+  /* text */
+  --text:     #ecedf2;
+  --text-dim: #9a9ea8;
+  --muted:    #5c606c;
+
+  /* brand — the app's own UI identity (buttons, focus rings, links, the
+     wordmark). Deliberately its own hue, distinct from every data-modality
+     color below, so the chrome reads as "this app's interface" rather than
+     reusing the MEA data color for literally everything interactive. */
+  --accent:      #2dd4c8;
+  --accent-ink:  #06231f;  /* text color placed on top of a solid --accent fill */
+  --accent-wash: rgba(45,212,200,0.12);
+
+  /* data-modality identity colors — meaningful in the canvases/legends
+     (electrode grid, tissue masks, capture labeling), kept visually
+     distinct from --accent and from each other. */
+  --mea:      #7eb8f7;  /* MEA modality (previously conflated with the generic accent) */
+  --spatial:  #ffa028;
+  --captureb: #b48cf0;
+
+  /* status */
+  --success:        #4ade80;
+  --error:          #f87171;
+  --warning:        #e0b56a;
+  --warning-bg:     rgba(200,136,42,0.10);
+  --warning-border: rgba(200,136,42,0.35);
+
+  /* lasso region-comparison categorical set — validated via the dataviz
+     skill's palette validator (adjacent-pairs gate: every dot always shows
+     alongside a direct text label, never bare color-only) against this
+     base's dark surface. */
+  --lasso-uni:   #3987e5;
+  --lasso-loc:   #c98500;
+  --lasso-ab:    #9085e9;
+  --lasso-zoneA: #d55181;
+  --lasso-zoneB: #008300;
+
+  /* shape — sharper and smaller than the generic 8-14px "SaaS card" radius
+     this replaced; reads more like instrument-panel hardware. */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+
+  --font-mono: ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+}
+
+/* ── button system — real hierarchy: a solid-fill primary action vs an
+   outline secondary/tertiary, instead of one uniform outline style used
+   for every button on the page regardless of importance. ── */
+.btn {
+  display: inline-flex; align-items: center; flex-shrink: 0;
+  background: var(--surf); color: var(--text-dim); border: 1px solid var(--line);
+  border-radius: var(--radius-sm); padding: 6px 14px; cursor: pointer;
+  font-size: 0.82rem; font-family: inherit; white-space: nowrap;
+  text-decoration: none; transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+.btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.btn.active { border-color: var(--accent); color: var(--accent); }
+.btn:disabled { opacity: 0.4; cursor: default; }
+.btn-primary {
+  background: var(--accent); border-color: var(--accent); color: var(--accent-ink);
+  font-weight: 700; padding: 8px 28px; font-size: 0.9rem;
+}
+.btn-primary:hover:not(:disabled) { filter: brightness(1.1); }
+.btn-small { font-size: 0.72rem; padding: 4px 9px; }
+
+/* ── shared status badge/pill ── */
+.badge {
+  display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .06em;
+  text-transform: uppercase; padding: 3px 9px; border-radius: 20px;
+  background: rgba(100,116,139,.15); border: 1px solid rgba(100,116,139,.25); color: var(--muted);
+}
+.badge.ok { background: rgba(74,222,128,.12); border-color: rgba(74,222,128,.3); color: var(--success); }
+
+/* ── legend swatch — small solid dot/line used to key a color to a label ── */
+.legend-swatch {
+  display: inline-block; width: 12px; height: 2px; border-radius: 1px; flex-shrink: 0;
+}
+
+/* ── corner-bracket frame — a reticle-style accent mark used on the landing
+   "hub" cards in place of the generic colored-left-border card pattern.
+   Purely decorative pseudo-elements on a position:relative host; never
+   applied to canvases or anything load-bearing. Reads var(--ac) (a per-card
+   custom property set inline by the host page) with a fallback to the
+   brand accent. ── */
+.corner-frame { position: relative; }
+.corner-frame::before, .corner-frame::after {
+  content: ''; position: absolute; width: 16px; height: 16px;
+  border: 2px solid var(--ac, var(--accent)); opacity: .55; pointer-events: none;
+  transition: opacity .15s;
+}
+.corner-frame::before { top: 10px; left: 10px; border-right: none; border-bottom: none; }
+.corner-frame::after  { bottom: 10px; right: 10px; border-left: none; border-top: none; }
+.corner-frame:hover::before, .corner-frame:hover::after { opacity: 1; }

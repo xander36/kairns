@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Kairns — Spatial Browser</title>
+<link rel="stylesheet" href="/static/theme.css">
 <link rel="stylesheet" href="/static/browser.css">
 <script>const SERVER_VERSION = "%%VERSION%%";</script>
 </head>
@@ -19,11 +20,11 @@
   <div class="select-controls">
     <label>Experiment:</label>
     <select id="exp-select"><option value="">Loading…</option></select>
-    <a class="btn" href="/onboard/" style="display:inline-flex;align-items:center;text-decoration:none"
+    <a class="btn btn-link" href="/onboard/"
        title="Onboard an experiment folder found under the data directory so it appears here">Don't see your experiment? Onboard it &rarr;</a>
-    <label class="btn" for="session-load-input-step1" style="display:inline-flex;align-items:center;margin:0"
+    <label class="btn btn-link" for="session-load-input-step1"
            title="Skip the wizard and restore a previously saved session file directly">📂 Load Session</label>
-    <input type="file" id="session-load-input-step1" accept="application/json" style="display:none" onchange="loadSessionFile(this)">
+    <input type="file" id="session-load-input-step1" accept="application/json" class="visually-hidden-input" onchange="loadSessionFile(this)">
   </div>
 
   <div class="select-photos" id="select-photos">
@@ -32,7 +33,7 @@
          becomes "Spatial - Capture A" so the two panels read as the same kind
          of thing, distinguished only by ID. -->
     <div class="select-photo-card">
-      <div class="select-photo-header" style="color:#ffa028"><span id="spatial-header-label">Spatial</span></div>
+      <div class="select-photo-header accent-spatial"><span id="spatial-header-label">Spatial</span></div>
       <select id="spatial-img-select" class="img-select"></select>
       <div class="select-img-wrap"><img id="select-spatial-img" class="select-img" alt=""></div>
       <div class="flip-controls">
@@ -53,7 +54,7 @@
          .cloupe file. Always shown alongside Spatial, so it's unconditionally
          "Spatial - Capture B". -->
     <div class="select-photo-card captureb-card">
-      <div class="select-photo-header" style="color:#b48cf0">Spatial - Capture B <span style="font-size:0.65rem;color:#555;font-weight:400;text-transform:none;letter-spacing:0">— optional</span></div>
+      <div class="select-photo-header accent-captureb">Spatial - Capture B <span class="subtle">— optional</span></div>
       <select class="img-select" disabled><option id="captureb-img-name">—</option></select>
       <div class="select-img-wrap"><img id="select-captureb-img" class="select-img" alt=""></div>
       <div class="flip-controls">
@@ -65,7 +66,7 @@
     </div>
     <!-- MEA: optional, hidden until toggled -->
     <div class="select-photo-card mea-card">
-      <div class="select-photo-header" style="color:#7eb8f7">MEA <span style="font-size:0.65rem;color:#555;font-weight:400;text-transform:none;letter-spacing:0">— optional</span></div>
+      <div class="select-photo-header accent-mea">MEA <span class="subtle">— optional</span></div>
       <select id="mea-img-select" class="img-select"></select>
       <div class="select-img-wrap">
         <div class="mea-edit-stage" id="mea-edit-stage">
@@ -113,7 +114,7 @@
     </ul>
   </div>
 
-  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+  <div class="btn-row">
     <button class="btn btn-primary" id="select-submit-btn" onclick="submitSelectStep()" disabled>Explore →</button>
     <button class="btn captureb-toggle-btn" id="captureb-toggle-btn" onclick="toggleCaptureBPanel()" style="display:none">+ Add extra spatial slice</button>
     <button class="btn mea-toggle-btn" id="mea-toggle-btn" onclick="toggleMeaPanel()">+ Add MEA alignment</button>
@@ -130,18 +131,18 @@
     <button class="btn" onclick="goBackToSelectFromReview()">← Back</button>
     <span class="pipe-title">Confirm before aligning</span>
   </div>
-  <div id="review-body" style="width:100%">
+  <div id="review-body" class="full-width">
     <div class="review-photos">
       <div class="select-photo-card">
-        <div class="select-photo-header" style="color:#ffa028"><span id="review-spatial-header-label">Spatial</span></div>
+        <div class="select-photo-header accent-spatial"><span id="review-spatial-header-label">Spatial</span></div>
         <div class="select-img-wrap"><img id="review-spatial-img" class="select-img" alt=""></div>
       </div>
       <div class="select-photo-card" id="review-captureb-card" style="display:none">
-        <div class="select-photo-header" style="color:#b48cf0">Spatial - Capture B</div>
+        <div class="select-photo-header accent-captureb">Spatial - Capture B</div>
         <div class="select-img-wrap"><img id="review-captureb-img" class="select-img" alt=""></div>
       </div>
       <div class="select-photo-card" id="review-mea-card" style="display:none">
-        <div class="select-photo-header" style="color:#7eb8f7">MEA</div>
+        <div class="select-photo-header accent-mea">MEA</div>
         <div class="select-img-wrap"><img id="review-mea-img" class="select-img" alt=""></div>
       </div>
     </div>
@@ -159,14 +160,14 @@
     <button class="btn" onclick="goBackToReviewFromCloupeAlign()">← Back</button>
     <span class="pipe-title" id="cloupe-align-topbar-status">Registering Capture B onto Capture A's tissue footprint</span>
   </div>
-  <div id="cloupe-align-body" style="width:100%">
+  <div id="cloupe-align-body" class="full-width">
 
     <!-- Whether to include Capture B was already decided (and reviewed) back
          in Step 1/Review — arriving here means "go ahead", so the alignment
          runs immediately (see startCloupeAlignStep()) rather than asking
          again. This status line is the only thing shown before the step
          columns appear. -->
-    <div class="cloupe-align-status" id="cloupe-align-status" style="text-align:center;margin-top:12px"></div>
+    <div class="cloupe-align-status" id="cloupe-align-status"></div>
 
     <div class="pipe-cols" id="cloupe-align-cols" style="display:none">
       <div class="pipe-col" id="cloupe-align-a-col">
@@ -183,7 +184,7 @@
         <img id="cloupe-align-mask-a" class="pipe-final-img" alt="Capture A tissue mask">
         <img id="cloupe-align-mask-b" class="pipe-final-img" alt="Capture B tissue mask">
       </div>
-      <div class="pipe-align-header" style="margin-top:16px">Generalized Procrustes Fit</div>
+      <div class="pipe-align-header spaced">Generalized Procrustes Fit</div>
       <div class="pipe-method-cols">
         <div class="pipe-method-card selected">
           <div class="pipe-method-desc">
@@ -197,7 +198,7 @@
           <div class="pipe-anim-stats" id="cloupe-align-fit"></div>
         </div>
       </div>
-      <div class="pipe-continue-row" style="gap:10px">
+      <div class="pipe-continue-row">
         <button class="btn btn-primary" onclick="confirmCloupeAlign()">✓ Confirm — merge captures →</button>
         <button class="btn" onclick="startCloupeAlign()">↻ Retry</button>
         <button class="btn" onclick="declineCloupeAlign()">Use one capture only instead</button>
@@ -282,22 +283,22 @@
   <div class="exp-topbar">
     <button class="btn" onclick="restartWizard()">← Back</button>
     <span id="exp-mode-chip" class="exp-mode-chip st-only">ST</span>
-    <span id="exp-zslice-controls" style="display:none;align-items:center;gap:6px">
-      <label style="color:#b48cf0;font-size:0.7rem;text-transform:uppercase;letter-spacing:0.08em">Z</label>
+    <span id="exp-zslice-controls" class="zslice-controls" style="display:none">
+      <label class="zslice-z-label">Z</label>
       <input type="range" id="exp-zslice-slider" min="0" max="1" step="1" value="0"
-             style="width:70px" oninput="onZSliceChange()">
-      <span id="exp-zslice-label" style="font-size:0.72rem;color:#b48cf0;min-width:100px;display:inline-block">Capture A</span>
+             class="zslice-slider" oninput="onZSliceChange()">
+      <span id="exp-zslice-label" class="zslice-value-label">Capture A</span>
     </span>
     <span id="exp-brw-controls">
-      <label style="color:#333;font-size:0.8rem">Slice</label>
+      <label class="brw-slice-label">Slice</label>
       <select id="brw-sel"></select>
       <span id="exp-status"></span>
     </span>
     <button class="btn" id="bg-toggle-btn" onclick="toggleBgPanel()">🖼 Background</button>
     <button class="btn" onclick="downloadSessionState()" title="Save alignment, lassos, view settings, and background image to a file">💾 Save Session</button>
-    <label class="btn" for="session-load-input" style="display:inline-flex;align-items:center;margin:0"
+    <label class="btn btn-link" for="session-load-input"
            title="Restore a previously saved session file">📂 Load Session</label>
-    <input type="file" id="session-load-input" accept="application/json" style="display:none" onchange="loadSessionFile(this)">
+    <input type="file" id="session-load-input" accept="application/json" class="visually-hidden-input" onchange="loadSessionFile(this)">
     <span class="exp-topbar-hint">hover · click to pin · scroll/drag on overlay</span>
   </div>
 
@@ -316,33 +317,32 @@
     <!-- Far-left lasso summary rail -->
     <div id="exp-lasso-sidebar">
       <div id="lasso-sidebar-head">
-        <span class="exp-panel-label" style="text-align:left;padding:0">Lasso</span>
+        <span class="exp-panel-label left-align">Lasso</span>
         <select id="lasso-mode-select" onchange="setLassoMode(this.value)" title="Lasso mode" style="display:none">
           <option value="subset">Subset comparison</option>
           <option value="slice">Slice vs Slice</option>
           <option value="zone">Zone vs Zone</option>
         </select>
-        <button class="btn" id="lasso-clear-btn" onclick="clearLasso()"
-                style="font-size:0.6rem;padding:1px 7px">✕ Clear</button>
+        <button class="btn btn-chip" id="lasso-clear-btn" onclick="clearLasso()">✕ Clear</button>
       </div>
       <div id="lasso-body">
         <div id="lasso-loading">
           <div class="lasso-spinner"></div>
           <span id="lasso-loading-txt">Computing…</span>
         </div>
-        <div id="lasso-empty">Draw <strong style="color:#4488dd">Universe</strong> then
-          <strong style="color:#f0c040">Local</strong> on the overlay to compare regions.
+        <div id="lasso-empty">Draw <strong class="text-lasso-uni">Universe</strong> then
+          <strong class="text-lasso-loc">Local</strong> on the overlay to compare regions.
           Local is auto-clipped to Universe.</div>
         <div id="lasso-summary">
           <div class="lasso-region-head">
             <span class="lasso-region-dot uni"></span>
-            <span style="color:#4488dd">Universe</span>
+            <span class="text-lasso-uni">Universe</span>
             <span class="lasso-region-counts" id="lasso-uni-counts">—</span>
           </div>
           <div id="lasso-uni-clusters"></div>
           <div class="lasso-region-head">
             <span class="lasso-region-dot loc"></span>
-            <span style="color:#f0c040">Local</span>
+            <span class="text-lasso-loc">Local</span>
             <span class="lasso-region-counts" id="lasso-loc-counts">—</span>
           </div>
           <div id="lasso-loc-clusters"></div>
@@ -354,14 +354,14 @@
               <span><i class="loc"></i>Local</span>
             </span>
           </div>
-          <span id="lasso-gene-status" style="font-size:0.62rem;color:#444;display:block;margin-bottom:3px"></span>
+          <span id="lasso-gene-status" class="gene-status-hint"></span>
           <canvas id="lasso-gene-chart"></canvas>
           <button class="btn lasso-csv-btn" onclick="downloadLassoCsv()">⬇ CSV (all genes)</button>
         </div>
         <div id="lasso-ab-section">
           <div class="lasso-region-head">
             <span class="lasso-region-dot ab"></span>
-            <span style="color:#5eead4">A vs B</span>
+            <span class="text-lasso-ab">A vs B</span>
             <span class="lasso-region-counts" id="lasso-ab-counts">—</span>
           </div>
           <div class="lasso-compare-lbl">
@@ -371,20 +371,20 @@
               <span><i class="ab-b"></i>Capture B</span>
             </span>
           </div>
-          <span id="lasso-ab-gene-status" style="font-size:0.62rem;color:#444;display:block;margin-bottom:3px"></span>
+          <span id="lasso-ab-gene-status" class="gene-status-hint"></span>
           <canvas id="lasso-ab-gene-chart"></canvas>
           <button class="btn lasso-csv-btn" onclick="downloadLassoABCsv()">⬇ CSV (all genes)</button>
         </div>
         <div id="lasso-zone-section">
           <div class="lasso-region-head">
             <span class="lasso-region-dot zoneA"></span>
-            <span style="color:#ff6ec7">Zone A</span>
+            <span class="text-lasso-zoneA">Zone A</span>
             <span class="lasso-region-counts" id="lasso-zoneA-counts">—</span>
           </div>
           <div id="lasso-zoneA-clusters"></div>
           <div class="lasso-region-head">
             <span class="lasso-region-dot zoneB"></span>
-            <span style="color:#a0e548">Zone B</span>
+            <span class="text-lasso-zoneB">Zone B</span>
             <span class="lasso-region-counts" id="lasso-zoneB-counts">—</span>
           </div>
           <div id="lasso-zoneB-clusters"></div>
@@ -395,7 +395,7 @@
               <span><i class="zone-b"></i>Zone B</span>
             </span>
           </div>
-          <span id="lasso-zone-gene-status" style="font-size:0.62rem;color:#444;display:block;margin-bottom:3px"></span>
+          <span id="lasso-zone-gene-status" class="gene-status-hint"></span>
           <canvas id="lasso-zone-gene-chart"></canvas>
           <button class="btn lasso-csv-btn" onclick="downloadLassoZoneCsv()">⬇ CSV (all genes)</button>
         </div>
@@ -403,29 +403,22 @@
     </div>
 
     <div id="exp-projected-panel">
-      <div class="exp-panel-label" style="display:flex;align-items:center;justify-content:center;gap:10px;">
+      <div class="exp-panel-label with-controls">
         <span>Combined — MEA + Spatial overlay · scroll to zoom · drag to pan</span>
-        <label style="font-size:0.6rem;display:flex;align-items:center;gap:4px;flex-shrink:0">
+        <label class="outline-toggle-label">
           <input type="checkbox" id="exp-outlines-toggle" onchange="toggleMaskOutlines()"> Mask outlines
         </label>
-        <span id="exp-outlines-legend" style="display:none;font-size:0.6rem;align-items:center;gap:8px;flex-shrink:0;color:#888">
-          <span style="display:inline-flex;align-items:center;gap:3px"><span style="display:inline-block;width:12px;height:2px;background:#ffa028"></span>Spatial</span>
-          <span style="display:inline-flex;align-items:center;gap:3px"><span style="display:inline-block;width:12px;height:2px;background:#7eb8f7"></span>MEA</span>
+        <span id="exp-outlines-legend" class="outlines-legend" style="display:none">
+          <span class="legend-item"><span class="legend-swatch accent-spatial"></span>Spatial</span>
+          <span class="legend-item"><span class="legend-swatch accent-mea"></span>MEA</span>
         </span>
-        <button class="btn" id="exp-mode-btn" onclick="toggleExpMode()"
-                style="font-size:0.6rem;padding:2px 9px;flex-shrink:0">✏ Lasso</button>
-        <button class="btn" id="lasso-btn-uni" onclick="toggleLassoTarget('uni')"
-                style="font-size:0.6rem;padding:2px 9px;flex-shrink:0;border-color:#4488dd;display:none">Universe</button>
-        <button class="btn" id="lasso-btn-loc" onclick="toggleLassoTarget('loc')"
-                style="font-size:0.6rem;padding:2px 9px;flex-shrink:0;border-color:#f0c040;display:none">Local</button>
-        <button class="btn" id="lasso-btn-ab" onclick="toggleLassoTarget('ab')"
-                style="font-size:0.6rem;padding:2px 9px;flex-shrink:0;border-color:#5eead4;display:none">A vs B</button>
-        <button class="btn" id="lasso-btn-zoneA" onclick="toggleLassoTarget('zoneA')"
-                style="font-size:0.6rem;padding:2px 9px;flex-shrink:0;border-color:#ff6ec7;display:none">Zone A</button>
-        <button class="btn" id="lasso-btn-zoneB" onclick="toggleLassoTarget('zoneB')"
-                style="font-size:0.6rem;padding:2px 9px;flex-shrink:0;border-color:#a0e548;display:none">Zone B</button>
-        <button class="btn" id="lasso-btn-clear" onclick="clearLasso()"
-                style="font-size:0.6rem;padding:2px 9px;flex-shrink:0;display:none">✕ Clear</button>
+        <button class="btn btn-chip" id="exp-mode-btn" onclick="toggleExpMode()">✏ Lasso</button>
+        <button class="btn btn-chip" id="lasso-btn-uni" onclick="toggleLassoTarget('uni')" style="display:none">Universe</button>
+        <button class="btn btn-chip" id="lasso-btn-loc" onclick="toggleLassoTarget('loc')" style="display:none">Local</button>
+        <button class="btn btn-chip" id="lasso-btn-ab" onclick="toggleLassoTarget('ab')" style="display:none">A vs B</button>
+        <button class="btn btn-chip" id="lasso-btn-zoneA" onclick="toggleLassoTarget('zoneA')" style="display:none">Zone A</button>
+        <button class="btn btn-chip" id="lasso-btn-zoneB" onclick="toggleLassoTarget('zoneB')" style="display:none">Zone B</button>
+        <button class="btn btn-chip" id="lasso-btn-clear" onclick="clearLasso()" style="display:none">✕ Clear</button>
       </div>
       <div id="exp-projected-wrap">
         <canvas id="exp-projected-canvas"
@@ -463,7 +456,7 @@
             </label>
           </div>
           <div class="bg-panel-row-inline">
-            <button class="btn" style="font-size:0.65rem;padding:2px 9px" onclick="resetBgTransform()">↺ Reset</button>
+            <button class="btn btn-chip" onclick="resetBgTransform()">↺ Reset</button>
           </div>
         </div>
       </div>
@@ -480,7 +473,7 @@
             onmouseleave="onExpLeave()">
           </canvas>
         </div>
-        <div style="font-size:0.58rem;color:#445;text-align:center;letter-spacing:0.1em;text-transform:uppercase">RMS Activity</div>
+        <div class="exp-canvas-caption">RMS Activity</div>
         <div id="exp-colorbar">
           <span>0</span>
           <canvas id="exp-cbar" width="160" height="10"></canvas>

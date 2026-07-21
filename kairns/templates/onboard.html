@@ -4,65 +4,60 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kairns — Onboard Experiments</title>
+<link rel="stylesheet" href="/static/theme.css">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-:root{
-  --bg:#0a0f1a;--surf:#111827;--line:#1e3a5f;
-  --text:#e2e8f0;--muted:#64748b;--green:#4ade80;--amber:#facc15;
-}
-html,body{min-height:100%;font:14px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;background:var(--bg);color:var(--text)}
+html,body{min-height:100%;line-height:1.5;background:var(--bg);color:var(--text)}
 body{
-  background:
-    radial-gradient(ellipse 60% 40% at 15% 10%,rgba(126,184,247,.05) 0%,transparent 60%),
-    radial-gradient(ellipse 50% 35% at 85% 80%,rgba(74,222,128,.04) 0%,transparent 55%),
-    var(--bg);
+  background-image:
+    linear-gradient(var(--line-soft) 1px,transparent 1px),
+    linear-gradient(90deg,var(--line-soft) 1px,transparent 1px);
+  background-size:32px 32px;
+  background-color:var(--bg);
   display:flex;flex-direction:column;align-items:center;padding:60px 24px 80px;
 }
 .back{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);text-decoration:none;margin-bottom:36px;align-self:flex-start;transition:color .12s}
 .back:hover{color:var(--text)}
-.site-tag{font-size:10px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);margin-bottom:10px;text-align:center}
+.site-tag{font-size:10px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:var(--accent);margin-bottom:10px;text-align:center}
 h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-align:center}
 .subtitle{font-size:13px;color:var(--muted);margin-bottom:44px;text-align:center;max-width:560px}
 .wrap{width:100%;max-width:760px;display:flex;flex-direction:column;gap:14px}
 
-.card{background:var(--surf);border:1px solid var(--line);border-left:4px solid var(--muted);border-radius:12px;padding:18px 22px}
-.card.onboarded{border-left-color:var(--green)}
+.card{background:var(--surf);border:1px solid var(--line);border-radius:var(--radius-md);padding:18px 22px}
 .card-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
 .card-name{font-size:16px;font-weight:700}
-.badge{font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:3px 9px;border-radius:20px;background:rgba(100,116,139,.15);border:1px solid rgba(100,116,139,.25);color:var(--muted)}
-.badge.onboarded{background:rgba(74,222,128,.12);border-color:rgba(74,222,128,.3);color:var(--green)}
+.badge.onboarded{background:rgba(74,222,128,.12);border-color:rgba(74,222,128,.3);color:var(--success)}
 
 .fields-row{display:flex;gap:16px;flex-wrap:wrap}
 .field{flex:1;min-width:240px;margin-bottom:12px}
 .field:last-of-type{margin-bottom:0}
 .field label{display:block;font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:5px}
 select{
-  width:100%;background:#0d1825;border:1px solid var(--line);border-radius:8px;
+  width:100%;background:var(--surf-2);border:1px solid var(--line);border-radius:var(--radius-sm);
   padding:8px 12px;color:var(--text);font-size:13px;outline:none;
 }
 select:disabled{opacity:.5}
 .none-note{font-size:12px;color:var(--muted);font-style:italic;padding:8px 0}
-.data-files{font-size:11px;color:var(--muted);margin-bottom:6px;word-break:break-all}
+.data-files{font-size:11px;color:var(--muted);margin-bottom:6px;word-break:break-all;font-family:var(--font-mono)}
 .data-files strong{color:var(--text);font-weight:600}
 
 .preview{
-  margin-top:8px;height:180px;background:#060a12;border:1px solid var(--line);border-radius:8px;
+  margin-top:8px;height:180px;background:var(--surf-2);border:1px solid var(--line);border-radius:var(--radius-sm);
   display:flex;align-items:center;justify-content:center;overflow:hidden;
 }
 .preview img{max-width:100%;max-height:100%;object-fit:contain;display:block}
 .preview.empty::after{content:'No photo selected';font-size:11px;color:var(--muted)}
 
 .row-bottom{display:flex;align-items:center;gap:12px;margin-top:16px}
-.btn{
-  padding:8px 20px;border-radius:8px;border:none;cursor:pointer;
-  font-size:12px;font-weight:700;letter-spacing:.04em;
-  background:var(--green);color:#0a0f1a;transition:opacity .15s;
-}
-.btn:hover{opacity:.85}
-.btn:disabled{opacity:.4;cursor:not-allowed}
+/* This page's primary action is a solid-fill button (matching the shared
+   .btn-primary hierarchy) in this page's own green brand accent — matches
+   the "onboarded" badge green already used here and on the landing page's
+   Onboard Experiments card. */
+.row-bottom .btn{ background:var(--success); border-color:var(--success); color:#06210f; font-weight:700; }
+.row-bottom .btn:hover:not(:disabled){ filter:brightness(1.1); }
 .save-status{font-size:12px;color:var(--muted)}
-.save-status.ok{color:var(--green)}
-.save-status.err{color:#f87171}
+.save-status.ok{color:var(--success)}
+.save-status.err{color:var(--error)}
 
 .empty{color:var(--muted);font-size:13px;text-align:center;margin-top:20px}
 </style>

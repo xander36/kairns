@@ -10,3 +10,6 @@ dist/
 
 # Local machine settings (currently: last-picked data directory)
 /.kairns_config.json
+
+# Local working documents, not part of the repo
+/Kairns Application Note.docx

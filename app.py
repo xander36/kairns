@@ -82,6 +82,10 @@ def main() -> None:
     _wait_for_server(port)
 
     import webview
+    # Off by default in pywebview — without it, Qt/GTK/Cocoa silently drop
+    # any browser-side file download (e.g. the Explore view's "Save Session"
+    # button) instead of prompting a native Save As dialog.
+    webview.settings["ALLOW_DOWNLOADS"] = True
     window = webview.create_window("Kairns", url, width=1440, height=920, min_size=(1024, 700))
     set_webview_window(window)  # lets the landing page's "Browse…" data-dir picker use this window
     webview.start()

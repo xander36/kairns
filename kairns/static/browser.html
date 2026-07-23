@@ -28,13 +28,31 @@
   </div>
 
   <div class="select-photos" id="select-photos">
-    <!-- Spatial: always shown, primary. Label reads bare "Spatial" with one
-         capture; once Capture B is toggled on (see toggleCaptureBPanel()) it
-         becomes "Spatial - Capture A" so the two panels read as the same kind
-         of thing, distinguished only by ID. -->
+    <!-- Spatial: always shown, primary — the anchor slice. Label reads bare
+         "Spatial" with one capture; once extra slices are toggled on (see
+         toggleSliceCards()) it becomes "Spatial - Slice 1" so every panel
+         reads as the same kind of thing, distinguished only by slice number. -->
     <div class="select-photo-card">
       <div class="select-photo-header accent-spatial"><span id="spatial-header-label">Spatial</span></div>
-      <select id="spatial-img-select" class="img-select"></select>
+      <!-- Position picker — only shown/populated once there's more than one
+           slice (see _setupSliceCardsUI()/_refreshAnchorCard()). Reordering
+           the anchor itself (unlike the non-anchor slice cards) also swaps
+           which cloupe's flip/rotation state lives in the spatialFlipX/Y/
+           spatialRotation fields used everywhere else (MEA alignment,
+           Explore, session save) — see _moveSlice() in browser.js. Placed
+           before the filename readout below, matching _buildSliceCard()'s
+           element order for the dynamic slice cards. -->
+      <div class="flip-controls" id="spatial-pos-row" style="display:none">
+        <label>Position <select class="slice-pos-select" id="spatial-pos-select"></select></label>
+      </div>
+      <!-- Read-only — onboarding already pinned this experiment's one
+           Spatial reference photo (see /onboard/); this just displays which
+           one, it's not a live picker. Still a real <select> (disabled, not
+           removed) so the existing programmatic .value assignments that use
+           it as a small piece of state (e.g. after a multi-capture merge)
+           keep working — disabled only blocks pointer/keyboard interaction,
+           not scripted value changes. -->
+      <select id="spatial-img-select" class="img-select" disabled></select>
       <div class="select-img-wrap"><img id="select-spatial-img" class="select-img" alt=""></div>
       <div class="flip-controls">
         <label><input type="checkbox" id="spatial-flip-x"> Flip X</label>
@@ -43,31 +61,25 @@
                 onclick="cycleRotation('spatial')" title="Rotate 90° clockwise">⟳ 0°</button>
       </div>
     </div>
-    <!-- Capture B: same kind of thing as Spatial (an ST cloupe + its reference
-         tiff), so it shares the exact same card structure/sizing — a header
-         row (here a disabled select, since the image is algorithmically
-         paired via find_cloupe_image() rather than user-chosen) and real
-         Flip X/Y controls, same as Spatial/MEA — independent captures can be
-         scanned in different orientations, and these actually feed the
-         cross-capture alignment (see startCloupeAlign()/confirmCloupeAlign()).
-         Optional; only relevant (and shown) when this experiment has a second
-         .cloupe file. Always shown alongside Spatial, so it's unconditionally
-         "Spatial - Capture B". -->
-    <div class="select-photo-card captureb-card">
-      <div class="select-photo-header accent-captureb">Spatial - Capture B <span class="subtle">— optional</span></div>
-      <select class="img-select" disabled><option id="captureb-img-name">—</option></select>
-      <div class="select-img-wrap"><img id="select-captureb-img" class="select-img" alt=""></div>
-      <div class="flip-controls">
-        <label><input type="checkbox" id="captureb-flip-x"> Flip X</label>
-        <label><input type="checkbox" id="captureb-flip-y"> Flip Y</label>
-        <button class="btn btn-small" id="captureb-rotate-btn" type="button"
-                onclick="cycleRotation('captureb')" title="Rotate 90° clockwise">⟳ 0°</button>
-      </div>
-    </div>
+    <!-- Slice cards for cloupeList[1..N-1] (index 0 is the Spatial card
+         above — the anchor) are built dynamically at runtime by
+         toggleSliceCards()/_buildSliceCard() in browser.js, inserted here
+         before the MEA card — an experiment can have any number of aligned
+         captures, not just a fixed "Capture B", so there's no static markup
+         for them. Each card shares the exact same structure as the Spatial
+         card (a header, a disabled select since the image is algorithmically
+         paired via find_cloupe_image() rather than user-chosen, and real
+         Flip X/Y/Rotate controls — independent captures can be scanned in
+         different orientations, and these actually feed the chain alignment;
+         see startCloupeAlign()/confirmCloupeAlign()). -->
     <!-- MEA: optional, hidden until toggled -->
     <div class="select-photo-card mea-card">
       <div class="select-photo-header accent-mea">MEA <span class="subtle">— optional</span></div>
-      <select id="mea-img-select" class="img-select"></select>
+      <!-- Read-only, same reasoning as #spatial-img-select above — onboarding
+           already pinned this experiment's one MEA reference photo. Whether
+           MEA is included at all is the "+ Add MEA alignment" toggle
+           button's job (toggleMeaPanel()), not a "None" option in here. -->
+      <select id="mea-img-select" class="img-select" disabled></select>
       <div class="select-img-wrap">
         <div class="mea-edit-stage" id="mea-edit-stage">
           <img id="select-mea-img" class="select-img" alt="">
@@ -116,15 +128,15 @@
 
   <div class="btn-row">
     <button class="btn btn-primary" id="select-submit-btn" onclick="submitSelectStep()" disabled>Explore →</button>
-    <button class="btn captureb-toggle-btn" id="captureb-toggle-btn" onclick="toggleCaptureBPanel()" style="display:none">+ Add extra spatial slice</button>
+    <button class="btn captureb-toggle-btn" id="captureb-toggle-btn" onclick="toggleSliceCards()" style="display:none">+ Add extra spatial slices</button>
     <button class="btn mea-toggle-btn" id="mea-toggle-btn" onclick="toggleMeaPanel()">+ Add MEA alignment</button>
   </div>
 </div>
 
 <!-- Step 1.5a: Review — shows every reference image the wizard has been told
-     to use (Spatial/Capture A, Capture B if toggled on, MEA if toggled on)
-     before any alignment workflow runs. Only reached when there's something
-     beyond plain Spatial to review (see submitSelectStep()). -->
+     to use (Spatial/anchor slice, extra slices if toggled on, MEA if toggled
+     on) before any alignment workflow runs. Only reached when there's
+     something beyond plain Spatial to review (see submitSelectStep()). -->
 <div id="review-view" class="wizard-view">
   <div class="wizard-step-label">Review</div>
   <div class="pipe-topbar">
@@ -137,10 +149,8 @@
         <div class="select-photo-header accent-spatial"><span id="review-spatial-header-label">Spatial</span></div>
         <div class="select-img-wrap"><img id="review-spatial-img" class="select-img" alt=""></div>
       </div>
-      <div class="select-photo-card" id="review-captureb-card" style="display:none">
-        <div class="select-photo-header accent-captureb">Spatial - Capture B</div>
-        <div class="select-img-wrap"><img id="review-captureb-img" class="select-img" alt=""></div>
-      </div>
+      <!-- One review card per cloupeList[1..N-1], built dynamically by
+           startReviewStep() — mirrors the Step 1 slice cards. -->
       <div class="select-photo-card" id="review-mea-card" style="display:none">
         <div class="select-photo-header accent-mea">MEA</div>
         <div class="select-img-wrap"><img id="review-mea-img" class="select-img" alt=""></div>
@@ -152,57 +162,38 @@
   </div>
 </div>
 
-<!-- Step 1.5b: Two-capture footprint alignment — only reached when the user
-     toggled "+ Add extra spatial slice" on in Step 1 (see startAlignmentWorkflows()) -->
+<!-- Step 1.5b: Multi-capture footprint alignment — only reached when the user
+     toggled "+ Add extra spatial slices" on in Step 1 (see startAlignmentWorkflows()).
+     Each adjacent pair in the chain gets its own block (step images, final
+     masks, GPA animation, fit score), built dynamically by startCloupeAlign()
+     in browser.js — an experiment can have any number of slices, not just a
+     fixed Capture A/Capture B pair. -->
 <div id="cloupe-align-view" class="wizard-view">
-  <div class="wizard-step-label">Two-Capture Alignment</div>
+  <div class="wizard-step-label">Multi-Capture Alignment</div>
   <div class="pipe-topbar">
     <button class="btn" onclick="goBackToReviewFromCloupeAlign()">← Back</button>
-    <span class="pipe-title" id="cloupe-align-topbar-status">Registering Capture B onto Capture A's tissue footprint</span>
+    <span class="pipe-title" id="cloupe-align-topbar-status">Chain-registering each slice onto the previous one's tissue footprint</span>
   </div>
   <div id="cloupe-align-body" class="full-width">
 
-    <!-- Whether to include Capture B was already decided (and reviewed) back
-         in Step 1/Review — arriving here means "go ahead", so the alignment
-         runs immediately (see startCloupeAlignStep()) rather than asking
-         again. This status line is the only thing shown before the step
-         columns appear. -->
+    <!-- Whether to include extra slices was already decided (and reviewed)
+         back in Step 1/Review — arriving here means "go ahead", so the
+         alignment runs immediately (see startCloupeAlignStep()) rather than
+         asking again. This status line is the only thing shown before the
+         per-pair blocks appear. -->
     <div class="cloupe-align-status" id="cloupe-align-status"></div>
 
-    <div class="pipe-cols" id="cloupe-align-cols" style="display:none">
-      <div class="pipe-col" id="cloupe-align-a-col">
-        <div class="pipe-col-header">Spatial - Capture A</div>
-      </div>
-      <div class="pipe-col" id="cloupe-align-b-col">
-        <div class="pipe-col-header">Spatial - Capture B</div>
-      </div>
-    </div>
+    <p class="cloupe-align-intro">Each slice after the first is registered onto the
+      previous one's tissue footprint via generalized Procrustes shape matching — no
+      containment assumption, since two Visium captures are comparable in size rather than
+      one nesting inside the other (unlike the MEA→Spatial "snug" fit elsewhere in this wizard).</p>
 
-    <div class="pipe-final-section" id="cloupe-align-final-section" style="display:none">
-      <div class="pipe-align-header">Final Tissue Masks</div>
-      <div class="pipe-final-cols">
-        <img id="cloupe-align-mask-a" class="pipe-final-img" alt="Capture A tissue mask">
-        <img id="cloupe-align-mask-b" class="pipe-final-img" alt="Capture B tissue mask">
-      </div>
-      <div class="pipe-align-header spaced">Generalized Procrustes Fit</div>
-      <div class="pipe-method-cols">
-        <div class="pipe-method-card selected">
-          <div class="pipe-method-desc">
-            Registers capture B's tissue footprint onto capture A's via shape matching — no
-            containment assumption, since two Visium captures are comparable in size rather than
-            one nesting inside the other (unlike the MEA→Spatial "snug" fit below).
-          </div>
-          <div class="pipe-anim-row">
-            <canvas id="cloupe-align-canvas" class="pipe-anim-canvas" width="400" height="400"></canvas>
-          </div>
-          <div class="pipe-anim-stats" id="cloupe-align-fit"></div>
-        </div>
-      </div>
-      <div class="pipe-continue-row">
-        <button class="btn btn-primary" onclick="confirmCloupeAlign()">✓ Confirm — merge captures →</button>
-        <button class="btn" onclick="startCloupeAlign()">↻ Retry</button>
-        <button class="btn" onclick="declineCloupeAlign()">Use one capture only instead</button>
-      </div>
+    <div id="cloupe-align-pairs"></div>
+
+    <div class="pipe-continue-row" id="cloupe-align-actions" style="display:none">
+      <button class="btn btn-primary" onclick="confirmCloupeAlign()">✓ Confirm — merge captures →</button>
+      <button class="btn" onclick="startCloupeAlign()">↻ Retry</button>
+      <button class="btn" onclick="declineCloupeAlign()">Use anchor slice only instead</button>
     </div>
 
   </div>
@@ -287,7 +278,7 @@
       <label class="zslice-z-label">Z</label>
       <input type="range" id="exp-zslice-slider" min="0" max="1" step="1" value="0"
              class="zslice-slider" oninput="onZSliceChange()">
-      <span id="exp-zslice-label" class="zslice-value-label">Capture A</span>
+      <span id="exp-zslice-label" class="zslice-value-label">Slice 1</span>
     </span>
     <span id="exp-brw-controls">
       <label class="brw-slice-label">Slice</label>
@@ -361,15 +352,14 @@
         <div id="lasso-ab-section">
           <div class="lasso-region-head">
             <span class="lasso-region-dot ab"></span>
-            <span class="text-lasso-ab">A vs B</span>
+            <span class="text-lasso-ab">Slice vs Slice</span>
             <span class="lasso-region-counts" id="lasso-ab-counts">—</span>
           </div>
           <div class="lasso-compare-lbl">
-            <span>Capture A vs Capture B</span>
-            <span class="lasso-compare-legend">
-              <span><i class="ab-a"></i>Capture A</span>
-              <span><i class="ab-b"></i>Capture B</span>
-            </span>
+            <span>Across every aligned slice</span>
+            <!-- Populated by renderLassoSidebar() — one slice-colored swatch
+                 per aligned capture, since there can be any number of them. -->
+            <span class="lasso-compare-legend" id="lasso-ab-legend"></span>
           </div>
           <span id="lasso-ab-gene-status" class="gene-status-hint"></span>
           <canvas id="lasso-ab-gene-chart"></canvas>
@@ -415,7 +405,7 @@
         <button class="btn btn-chip" id="exp-mode-btn" onclick="toggleExpMode()">✏ Lasso</button>
         <button class="btn btn-chip" id="lasso-btn-uni" onclick="toggleLassoTarget('uni')" style="display:none">Universe</button>
         <button class="btn btn-chip" id="lasso-btn-loc" onclick="toggleLassoTarget('loc')" style="display:none">Local</button>
-        <button class="btn btn-chip" id="lasso-btn-ab" onclick="toggleLassoTarget('ab')" style="display:none">A vs B</button>
+        <button class="btn btn-chip" id="lasso-btn-ab" onclick="toggleLassoTarget('ab')" style="display:none">Slice vs Slice</button>
         <button class="btn btn-chip" id="lasso-btn-zoneA" onclick="toggleLassoTarget('zoneA')" style="display:none">Zone A</button>
         <button class="btn btn-chip" id="lasso-btn-zoneB" onclick="toggleLassoTarget('zoneB')" style="display:none">Zone B</button>
         <button class="btn btn-chip" id="lasso-btn-clear" onclick="clearLasso()" style="display:none">✕ Clear</button>

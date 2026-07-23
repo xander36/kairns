@@ -19,17 +19,31 @@ const wizardState = {
   meaRotation: 0, spatialRotation: 0,  // degrees clockwise, one of 0/90/180/270 — see cycleRotation()
   alignMethod: 'snug',  // only method exposed in the UI; backend still supports 'gpa'
 
-  // Two-capture (cloupe × cloupe) support — populated when an experiment has
-  // more than one .cloupe file. See toggleCaptureBPanel() / confirmCloupeAlign().
-  cloupeList: [],           // every .cloupe path found for the current experiment
-  includeCaptureB: false,   // Step 1 "+ Add extra spatial slice" toggle — symmetric with meaPath
-  captureBFlipX: false, captureBFlipY: false,  // Capture B's own reflections, passed to the cross-capture pipeline
-  captureBRotation: 0,
-  cloupePathA: null,        // primary capture — set once cross-align is confirmed (or "use one only")
-  cloupePathB: null,        // secondary capture — set only when cross-aligned
-  crossCloupeMode: null,    // null (n/a or undecided) | 'merged' | 'single'
-  cloupeAlignFit: null,     // last footprint-alignment fit score (0..1), for display
+  // Multi-capture (cloupe × cloupe chain) support — populated when an
+  // experiment has more than one .cloupe file, in the onboarded anatomical
+  // sequence (server-side ordered_cloupes()) — cloupeList[0] is always the
+  // anchor/"Capture A" slot, whose own flip/rotation lives in
+  // spatialFlipX/Y/spatialRotation above (unchanged) rather than duplicated
+  // here. See toggleSliceCard() / confirmCloupeAlign() / _sliceFlipX() etc.
+  cloupeList: [],            // every .cloupe path for the current experiment, anchor first
+  includeCaptureB: false,    // Step 1 "+ Add extra spatial slices" toggle — symmetric with meaPath
+  // Per-slice flip/rotation for indices 1..cloupeList.length-1 (index 0's
+  // slot is never read — the anchor uses spatialFlipX/Y/spatialRotation
+  // instead — access either via _sliceFlipX(k)/_sliceFlipY(k)/_sliceRotation(k)).
+  sliceFlipX: [], sliceFlipY: [], sliceRotation: [],
+  cloupePaths: [],           // ordered resolved capture paths — set once cross-align is confirmed (or "use only the anchor")
+  crossCloupeMode: null,     // null (n/a or undecided) | 'merged' | 'single'
+  cloupeAlignFits: [],       // last chain footprint-alignment fit scores, one per adjacent pair, for display
 };
+
+// Uniform per-slice flip/rotation accessors covering index 0 (the anchor,
+// backed by spatialFlipX/Y/spatialRotation) and 1..N-1 (backed by the
+// sliceFlipX/Y/sliceRotation arrays) — lets chain-building code loop
+// `for (let k = 0; k < wizardState.cloupeList.length; k++)` uniformly
+// instead of special-casing k === 0 at every call site.
+function _sliceFlipX(k)   { return k === 0 ? wizardState.spatialFlipX : !!wizardState.sliceFlipX[k]; }
+function _sliceFlipY(k)   { return k === 0 ? wizardState.spatialFlipY : !!wizardState.sliceFlipY[k]; }
+function _sliceRotation(k) { return k === 0 ? wizardState.spatialRotation : (wizardState.sliceRotation[k] || 0); }
 
 function _imgUrl(path, rotation, flipX, flipY) {
   return '/img?path=' + encodeURIComponent(path) +
@@ -48,21 +62,48 @@ function _applyFlipPreview(imgEl, rotation, fx, fy) {
 const _ROTATE_TARGETS = {
   mea:      { key: 'meaRotation',      btn: 'mea-rotate-btn' },
   spatial:  { key: 'spatialRotation',  btn: 'spatial-rotate-btn' },
-  captureb: { key: 'captureBRotation', btn: 'captureb-rotate-btn' },
 };
 
+// target is either 'mea'/'spatial' (the two static cards, unchanged) or a
+// numeric slice index >= 1 (a dynamically-generated multi-capture slice
+// card — see _buildSliceCard()), backed by wizardState.sliceRotation[k].
 function _updateRotateBtn(target) {
+  if (typeof target === 'number') {
+    const btn = document.querySelector(`.slice-rotate-btn[data-slice-index="${target}"]`);
+    if (btn) btn.textContent = `⟳ ${_sliceRotation(target)}°`;
+    return;
+  }
   const t = _ROTATE_TARGETS[target];
   const btn = document.getElementById(t.btn);
   if (btn) btn.textContent = `⟳ ${wizardState[t.key]}°`;
 }
 
 function cycleRotation(target) {
+  if (typeof target === 'number') {
+    wizardState.sliceRotation[target] = (_sliceRotation(target) + 90) % 360;
+    _updateRotateBtn(target);
+    refreshSelectPhotos();
+    return;
+  }
   const t = _ROTATE_TARGETS[target];
   wizardState[t.key] = (wizardState[t.key] + 90) % 360;
   _updateRotateBtn(target);
   refreshSelectPhotos();
 }
+
+// Fixed-order categorical slice-identity color (see --slice-* tokens in
+// theme.css, dataviz-skill-validated) — 5 slots is the validated cap
+// (order is the CVD-safety mechanism, not cosmetic), so a 6th+ slice wraps
+// rather than extending the set.
+const SLICE_COLOR_COUNT = 5;
+function sliceColor(k) { return `var(--slice-${k % SLICE_COLOR_COUNT})`; }
+// Same 5 hexes as --slice-0..--slice-4 in theme.css, as 'r,g,b' strings —
+// canvas 2D contexts can't resolve CSS custom properties, so anything drawn
+// with ctx.fillStyle (spot dots, etc.) needs the literal triplet instead of
+// sliceColor()'s var() reference. Keep these two lists in sync by hand if
+// the palette ever changes (re-run the dataviz skill's validator first).
+const SLICE_COLORS_RGB = ['201,86,58', '47,151,201', '163,132,26', '106,92,214', '58,158,74'];
+function sliceColorRgb(k) { return SLICE_COLORS_RGB[k % SLICE_COLOR_COUNT]; }
 
 
 // ═══════════════════════════════════════════════════════════════
@@ -656,7 +697,7 @@ function goBackToSelect() {
   stopPipeAnimation();
   document.getElementById('pipeline-view').classList.remove('active');
   document.getElementById('select-view').classList.add('active');
-  // Ensure MEA / Capture B panel visibility matches current state
+  // Ensure MEA / slice-card panel visibility matches current state
   const photos = document.getElementById('select-photos');
   const meaBtn = document.getElementById('mea-toggle-btn');
   const hasMea = !!wizardState.meaPath;
@@ -668,7 +709,7 @@ function goBackToSelect() {
   const bBtn = document.getElementById('captureb-toggle-btn');
   photos.classList.toggle('captureb-visible', wizardState.includeCaptureB);
   if (bBtn) {
-    bBtn.textContent = wizardState.includeCaptureB ? '− Remove extra spatial slice' : '+ Add extra spatial slice';
+    bBtn.textContent = wizardState.includeCaptureB ? '− Remove extra spatial slices' : '+ Add extra spatial slices';
     bBtn.classList.toggle('captureb-on', wizardState.includeCaptureB);
   }
 }
@@ -681,52 +722,40 @@ function goBackToSelect() {
 function refreshSelectPhotos() {
   const meaImg = document.getElementById('select-mea-img');
   const spImg  = document.getElementById('select-spatial-img');
-  const bImg   = document.getElementById('select-captureb-img');
   if (wizardState.meaPath) meaImg.src = '/img?path=' + encodeURIComponent(wizardState.meaPath);
   else meaImg.removeAttribute('src');
   if (wizardState.spatialPath) spImg.src = '/img?path=' + encodeURIComponent(wizardState.spatialPath);
   else spImg.removeAttribute('src');
   _applyFlipPreview(meaImg, wizardState.meaRotation, wizardState.meaFlipX, wizardState.meaFlipY);
   _applyFlipPreview(spImg,  wizardState.spatialRotation, wizardState.spatialFlipX, wizardState.spatialFlipY);
-  // Capture B's own <img> src is set once by toggleCaptureBPanel() (its
-  // resolved reference tiff isn't known until that fetch resolves) — this
-  // just keeps its flip/rotation preview in sync with the controls.
-  _applyFlipPreview(bImg, wizardState.captureBRotation, wizardState.captureBFlipX, wizardState.captureBFlipY);
+  // Each extra slice card's own <img> src is set once by _buildSliceCard()
+  // (its resolved reference tiff isn't known until that fetch resolves) —
+  // this just keeps every card's flip/rotation preview in sync with its
+  // own controls.
+  document.querySelectorAll('#select-photos .captureb-card').forEach(card => {
+    const k = parseInt(card.dataset.sliceIndex, 10);
+    const img = card.querySelector('.select-img');
+    if (img) _applyFlipPreview(img, _sliceRotation(k), _sliceFlipX(k), _sliceFlipY(k));
+  });
   document.getElementById('select-submit-btn').disabled = !wizardState.spatialPath;
 }
 
-// Fill an <select> with one <option> per image path, selecting `current`.
-// allowNone prepends a "— None (ST-only) —" option (used for the MEA select,
-// so the wizard can proceed with just a Spatial image and no MEA at all).
-// ambiguousSet (optional): paths the backend couldn't confidently classify
-// as MEA- or Spatial-side (directory co-location was a tie, e.g. an
-// unstructured experiment dir) — these still appear as normal, pickable
-// options, just grouped under "Unclassified" so the user can tell they're
-// a guess rather than a confident match.
-function _populateImgSelect(selectEl, paths, current, allowNone, ambiguousSet) {
+// Populates a reference-photo <select> — in practice at most one real
+// option (mea_image/spatial_image), since onboarding (see /onboard/)
+// already picked it; the element is disabled in the HTML, so this is
+// purely an informational display of which photo it is, not a live picker.
+// (Older versions of this wizard let the user pick among several candidate
+// images and among an "Unclassified" group here, before onboarding existed
+// to make that choice once, up front, for every experiment — see git
+// history if that candidate-list behavior is ever needed again.)
+function _populateImgSelect(selectEl, paths, current) {
   selectEl.innerHTML = '';
-  if (allowNone) {
-    const noneOpt = document.createElement('option');
-    noneOpt.value = ''; noneOpt.textContent = '— None (ST-only) —';
-    if (!current) noneOpt.selected = true;
-    selectEl.appendChild(noneOpt);
-  }
-  const confident = paths.filter(p => !ambiguousSet || !ambiguousSet.has(p));
-  const ambiguous = paths.filter(p => ambiguousSet && ambiguousSet.has(p));
-  const _addOption = (container, p) => {
+  paths.forEach(p => {
     const opt = document.createElement('option');
     opt.value = p; opt.textContent = p.split('/').pop();
     if (p === current) opt.selected = true;
-    container.appendChild(opt);
-  };
-  confident.forEach(p => _addOption(selectEl, p));
-  if (ambiguous.length) {
-    const group = document.createElement('optgroup');
-    group.label = 'Unclassified';
-    ambiguous.forEach(p => _addOption(group, p));
-    selectEl.appendChild(group);
-  }
-  selectEl.disabled = !allowNone && paths.length <= 1;
+    selectEl.appendChild(opt);
+  });
 }
 
 // Auto-match BRW to the chosen MEA image by slice name
@@ -1015,24 +1044,23 @@ async function loadExperiments() {
       wizardState.meaRotation = wizardState.spatialRotation = 0;
       _updateRotateBtn('mea'); _updateRotateBtn('spatial');
 
-      // Two-capture support — reset on every experiment change, same
+      // Multi-capture support — reset on every experiment change, same
       // treatment as MEA: an opt-in toggle on Step 1, decided fresh each
       // time rather than carrying a stale decision from a previously
       // selected experiment.
       wizardState.cloupeList      = exp ? (exp.cloupes || []) : [];
       wizardState.includeCaptureB = false;
-      wizardState.cloupePathA     = null;
-      wizardState.cloupePathB     = null;
+      wizardState.cloupePaths     = [];
       wizardState.crossCloupeMode = null;
-      wizardState.cloupeAlignFit  = null;
-      resetCaptureBPanel();
+      wizardState.cloupeAlignFits = [];
+      resetSliceCards();
       resetMeaEditPen();
 
-      _populateImgSelect(meaSel, exp && exp.mea_image ? [exp.mea_image] : [], defaultMea, true);
-      _populateImgSelect(spSel,  exp && exp.spatial_image ? [exp.spatial_image] : [], wizardState.spatialPath, false);
+      _populateImgSelect(meaSel, exp && exp.mea_image ? [exp.mea_image] : [], defaultMea);
+      _populateImgSelect(spSel,  exp && exp.spatial_image ? [exp.spatial_image] : [], wizardState.spatialPath);
       _autoMatchBrw();
       refreshSelectPhotos();
-      _setupTwoCaptureUI();
+      _setupSliceCardsUI();
     });
 
     meaSel.addEventListener('change', () => {
@@ -1046,12 +1074,13 @@ async function loadExperiments() {
       refreshSelectPhotos();
     });
 
-    ['mea-flip-x','mea-flip-y','spatial-flip-x','spatial-flip-y','captureb-flip-x','captureb-flip-y'].forEach(id => {
+    // Extra slice cards' own Flip X/Y listeners are wired individually in
+    // _buildSliceCard() (dynamically created, no static id to hook here).
+    ['mea-flip-x','mea-flip-y','spatial-flip-x','spatial-flip-y'].forEach(id => {
       document.getElementById(id).addEventListener('change', e => {
         const map = {
           'mea-flip-x': 'meaFlipX', 'mea-flip-y': 'meaFlipY',
           'spatial-flip-x': 'spatialFlipX', 'spatial-flip-y': 'spatialFlipY',
-          'captureb-flip-x': 'captureBFlipX', 'captureb-flip-y': 'captureBFlipY',
         };
         wizardState[map[id]] = e.target.checked;
         refreshSelectPhotos();
@@ -1065,21 +1094,230 @@ async function loadExperiments() {
   }
 }
 
-// ── Capture B toggle (Step 1) ─────────────────────────────────────────────────
-// "+ Add extra spatial slice" — same opt-in pattern as "+ Add MEA alignment":
-// only shown when the experiment actually has a second .cloupe file, decides
-// nothing on its own (no lock, no auto-detour) — just marks the intent, which
-// submitSelectStep()/startAlignmentWorkflows() act on afterward.
+// ── Multi-capture slice cards (Step 1) ────────────────────────────────────────
+// "+ Add extra spatial slices" — same opt-in pattern as "+ Add MEA alignment":
+// only shown when the experiment actually has more than one .cloupe file,
+// decides nothing on its own (no lock, no auto-detour) — just marks the
+// intent, which submitSelectStep()/startAlignmentWorkflows() act on
+// afterward. cloupeList[0] is always the anchor (uses the static Spatial
+// card above); one dynamically-generated card per cloupeList[1..N-1] below.
 
-function _setupTwoCaptureUI() {
-  const btn     = document.getElementById('captureb-toggle-btn');
-  const hasTwo  = wizardState.cloupeList.length >= 2;
-  btn.style.display = hasTwo ? '' : 'none';
-  if (!hasTwo) return;
-  // Default the Spatial dropdown to capture A's own paired reference photo —
-  // once there's a second candidate tissue photo in this experiment (capture
-  // B's), "Spatial" should unambiguously mean capture A rather than whichever
-  // of the two happened to sort first.
+// Builds one slice card for cloupeList[k] (k >= 1) — same structure as the
+// static Spatial card (header, disabled select since the image is
+// algorithmically paired via find_cloupe_image() rather than user-chosen,
+// and real Flip X/Y/Rotate controls that actually feed the chain alignment;
+// see startCloupeAlign()/confirmCloupeAlign()), plus a position picker for
+// reordering this slice — including into the anchor position (index 0),
+// which the static Spatial card above has a matching position picker for;
+// see _moveSlice()/_onSlicePositionChange().
+function _buildSliceCard(k, cloupePath) {
+  const card = document.createElement('div');
+  card.className = 'select-photo-card captureb-card';
+  card.dataset.sliceIndex = String(k);
+
+  const header = document.createElement('div');
+  header.className = 'select-photo-header slice-accent';
+  header.style.setProperty('--slice-accent', sliceColor(k));
+  header.innerHTML = `Spatial - Slice ${k + 1} <span class="subtle">— optional</span>`;
+  card.appendChild(header);
+
+  if (wizardState.cloupeList.length > 1) {
+    const posRow = document.createElement('div');
+    posRow.className = 'flip-controls';
+    const posLabel = document.createElement('label');
+    posLabel.appendChild(document.createTextNode('Position '));
+    const posSel = document.createElement('select');
+    posSel.className = 'slice-pos-select';
+    _populatePositionSelect(posSel, k);
+    posSel.addEventListener('change', () => _onSlicePositionChange(k, parseInt(posSel.value, 10)));
+    posLabel.appendChild(posSel);
+    posRow.appendChild(posLabel);
+    card.appendChild(posRow);
+  }
+
+  const sel = document.createElement('select');
+  sel.className = 'img-select';
+  sel.disabled = true;
+  const placeholderOpt = document.createElement('option');
+  placeholderOpt.textContent = '…';
+  sel.appendChild(placeholderOpt);
+  card.appendChild(sel);
+
+  const imgWrap = document.createElement('div');
+  imgWrap.className = 'select-img-wrap';
+  const img = document.createElement('img');
+  img.className = 'select-img';
+  img.alt = '';
+  imgWrap.appendChild(img);
+  card.appendChild(imgWrap);
+
+  const flipRow = document.createElement('div');
+  flipRow.className = 'flip-controls';
+
+  const fxLabel = document.createElement('label');
+  const fxCb = document.createElement('input');
+  fxCb.type = 'checkbox';
+  fxCb.checked = _sliceFlipX(k);
+  fxCb.addEventListener('change', () => { wizardState.sliceFlipX[k] = fxCb.checked; refreshSelectPhotos(); });
+  fxLabel.appendChild(fxCb);
+  fxLabel.appendChild(document.createTextNode(' Flip X'));
+
+  const fyLabel = document.createElement('label');
+  const fyCb = document.createElement('input');
+  fyCb.type = 'checkbox';
+  fyCb.checked = _sliceFlipY(k);
+  fyCb.addEventListener('change', () => { wizardState.sliceFlipY[k] = fyCb.checked; refreshSelectPhotos(); });
+  fyLabel.appendChild(fyCb);
+  fyLabel.appendChild(document.createTextNode(' Flip Y'));
+
+  const rotBtn = document.createElement('button');
+  rotBtn.className = 'btn btn-small slice-rotate-btn';
+  rotBtn.type = 'button';
+  rotBtn.dataset.sliceIndex = String(k);
+  rotBtn.title = 'Rotate 90° clockwise';
+  rotBtn.textContent = `⟳ ${_sliceRotation(k)}°`;
+  rotBtn.addEventListener('click', () => cycleRotation(k));
+
+  flipRow.appendChild(fxLabel);
+  flipRow.appendChild(fyLabel);
+  flipRow.appendChild(rotBtn);
+  card.appendChild(flipRow);
+
+  fetch('/api/cloupe_image?path=' + encodeURIComponent(cloupePath))
+    .then(r => r.json())
+    .then(data => {
+      sel.innerHTML = '';
+      const opt = document.createElement('option');
+      if (data.image) {
+        opt.textContent = data.image.split('/').pop();
+        img.src = '/img?path=' + encodeURIComponent(data.image);
+        _applyFlipPreview(img, _sliceRotation(k), _sliceFlipX(k), _sliceFlipY(k));
+      } else {
+        opt.textContent = '(no reference image found)';
+      }
+      sel.appendChild(opt);
+    })
+    .catch(() => {
+      sel.innerHTML = '';
+      const opt = document.createElement('option');
+      opt.textContent = '(error)';
+      sel.appendChild(opt);
+    });
+
+  return card;
+}
+
+function _sliceCardEls() {
+  return Array.from(document.querySelectorAll('#select-photos .captureb-card'));
+}
+
+function _populatePositionSelect(selectEl, currentPos) {
+  selectEl.innerHTML = '';
+  for (let i = 0; i < wizardState.cloupeList.length; i++) {
+    const opt = document.createElement('option');
+    opt.value = String(i); opt.textContent = String(i + 1);
+    if (i === currentPos) opt.selected = true;
+    selectEl.appendChild(opt);
+  }
+}
+
+// Moves the slice currently at index oldPos to index newPos — both indices
+// into cloupeList, either of which may be 0 (the anchor). Snapshots every
+// position's (path, flipX, flipY, rotation) through the uniform _sliceFlipX/
+// _sliceFlipY/_sliceRotation accessors first — which already know position 0
+// lives in spatialFlipX/Y/spatialRotation rather than the sliceFlipX/Y/
+// sliceRotation arrays — splices the snapshot, then writes every position
+// back through the matching setter. This is what makes swapping the anchor
+// itself safe: whichever cloupe lands at position 0 after the move gets its
+// flip/rotation values copied into the spatial* scalar fields (which MEA
+// alignment, Explore, and session save all read directly), and whatever
+// used to be there moves out into the sliceFlipX/Y/sliceRotation arrays
+// along with its own cloupe path — nothing is left stranded at its old
+// position describing a different capture.
+function _moveSlice(oldPos, newPos) {
+  if (oldPos === newPos) return;
+  const snapshot = wizardState.cloupeList.map((path, i) => ({
+    path, flipX: _sliceFlipX(i), flipY: _sliceFlipY(i), rotation: _sliceRotation(i),
+  }));
+  const moved = snapshot.splice(oldPos, 1)[0];
+  snapshot.splice(newPos, 0, moved);
+  wizardState.cloupeList = snapshot.map(s => s.path);
+  snapshot.forEach((s, i) => {
+    if (i === 0) {
+      wizardState.spatialFlipX = s.flipX; wizardState.spatialFlipY = s.flipY; wizardState.spatialRotation = s.rotation;
+    } else {
+      wizardState.sliceFlipX[i] = s.flipX; wizardState.sliceFlipY[i] = s.flipY; wizardState.sliceRotation[i] = s.rotation;
+    }
+  });
+}
+
+// Persists the current cloupeList order back to the experiment's onboarding
+// manifest (see browser.py's set_cloupe_order) so it's remembered next time
+// this experiment is opened, not just for the rest of this session. Best-
+// effort/fire-and-forget — same tolerance for a failed write as the rest of
+// this page's non-blocking background fetches (e.g. _setupSliceCardsUI).
+function _persistSliceOrder() {
+  fetch('/api/cloupe_order', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ experiment: wizardState.expName, cloupe_order: wizardState.cloupeList }),
+  }).catch(() => {});
+}
+
+// Shared by every position <select>'s change handler (the anchor's and
+// every slice card's) — moves, then refreshes both halves of the UI that
+// could be affected (the static Spatial card if position 0 changed hands,
+// and every dynamic slice card's numbering/position options) and persists.
+function _onSlicePositionChange(oldPos, newPos) {
+  _moveSlice(oldPos, newPos);
+  _refreshAnchorCard();
+  _rebuildSliceCards();
+  _persistSliceOrder();
+}
+
+// Re-fetches the anchor's (cloupeList[0]) own resolved reference photo and
+// syncs the static Spatial card to it — needed after any reorder that moves
+// a different cloupe into position 0, not just at experiment-select time.
+function _refreshAnchorCard() {
+  const posRow = document.getElementById('spatial-pos-row');
+  const posSel = document.getElementById('spatial-pos-select');
+  if (wizardState.cloupeList.length > 1) {
+    posRow.style.display = '';
+    _populatePositionSelect(posSel, 0);
+  } else {
+    posRow.style.display = 'none';
+  }
+  fetch('/api/cloupe_image?path=' + encodeURIComponent(wizardState.cloupeList[0]))
+    .then(r => r.json())
+    .then(data => {
+      if (!data.image) return;
+      wizardState.spatialPath = data.image;
+      const spSel = document.getElementById('spatial-img-select');
+      spSel.innerHTML = '';
+      const opt = document.createElement('option');
+      opt.textContent = data.image.split('/').pop();
+      spSel.appendChild(opt);
+      document.getElementById('spatial-flip-x').checked = wizardState.spatialFlipX;
+      document.getElementById('spatial-flip-y').checked = wizardState.spatialFlipY;
+      _updateRotateBtn('spatial');
+      refreshSelectPhotos();
+    })
+    .catch(() => {});
+}
+
+// Called after every experiment selection — shows/hides the "+ Add extra
+// spatial slices" toggle and the anchor's position picker based on whether
+// this experiment actually has more than one .cloupe, and defaults the
+// Spatial dropdown to the anchor (cloupeList[0]) capture's own paired
+// reference photo.
+function _setupSliceCardsUI() {
+  const btn      = document.getElementById('captureb-toggle-btn');
+  const hasExtra = wizardState.cloupeList.length >= 2;
+  btn.style.display = hasExtra ? '' : 'none';
+  document.getElementById('spatial-pos-row').style.display = hasExtra ? '' : 'none';
+  if (!hasExtra) return;
+  _populatePositionSelect(document.getElementById('spatial-pos-select'), 0);
+  document.getElementById('spatial-pos-select').onchange = (e) =>
+    _onSlicePositionChange(0, parseInt(e.target.value, 10));
   fetch('/api/cloupe_image?path=' + encodeURIComponent(wizardState.cloupeList[0]))
     .then(r => r.json())
     .then(data => {
@@ -1092,49 +1330,51 @@ function _setupTwoCaptureUI() {
     .catch(() => {});
 }
 
-function resetCaptureBPanel() {
+function resetSliceCards() {
   const photos = document.getElementById('select-photos');
   const btn    = document.getElementById('captureb-toggle-btn');
   photos.classList.remove('captureb-visible');
-  btn.textContent = '+ Add extra spatial slice';
+  btn.textContent = '+ Add extra spatial slices';
   btn.classList.remove('captureb-on');
-  document.getElementById('select-captureb-img').removeAttribute('src');
-  document.getElementById('captureb-img-name').textContent = '—';
+  document.getElementById('spatial-pos-row').style.display = 'none';
+  _sliceCardEls().forEach(el => el.remove());
   document.getElementById('spatial-header-label').textContent = 'Spatial';
-  wizardState.captureBFlipX = wizardState.captureBFlipY = false;
-  document.getElementById('captureb-flip-x').checked = false;
-  document.getElementById('captureb-flip-y').checked = false;
-  wizardState.captureBRotation = 0;
-  _updateRotateBtn('captureb');
+  wizardState.sliceFlipX = []; wizardState.sliceFlipY = []; wizardState.sliceRotation = [];
+  wizardState.includeCaptureB = false;
 }
 
-function toggleCaptureBPanel() {
+// Removes and rebuilds every slice card from the current wizardState.cloupeList
+// order — used both by toggleSliceCards() (initial build) and by
+// _onSlicePositionChange() (full rebuild rather than an in-place DOM move,
+// so every card's numbering/position options stay consistent with the new
+// order without hand-patching each one).
+function _rebuildSliceCards() {
+  const photos = document.getElementById('select-photos');
+  const meaCard = document.querySelector('#select-photos .mea-card');
+  _sliceCardEls().forEach(el => el.remove());
+  if (!wizardState.includeCaptureB) return;
+  for (let k = 1; k < wizardState.cloupeList.length; k++) {
+    photos.insertBefore(_buildSliceCard(k, wizardState.cloupeList[k]), meaCard);
+  }
+}
+
+function toggleSliceCards() {
   if (wizardState.cloupeList.length < 2) return;
   const photos = document.getElementById('select-photos');
   const btn    = document.getElementById('captureb-toggle-btn');
   const on     = photos.classList.toggle('captureb-visible');
-  btn.textContent = on ? '− Remove extra spatial slice' : '+ Add extra spatial slice';
-  btn.classList.toggle('captureb-on', on);
   wizardState.includeCaptureB = on;
-  // "Spatial" only needs the "- Capture A" suffix once there's a second
-  // spatial panel actually on screen to distinguish it from.
-  document.getElementById('spatial-header-label').textContent = on ? 'Spatial - Capture A' : 'Spatial';
+  btn.textContent = on ? '− Remove extra spatial slices' : '+ Add extra spatial slices';
+  btn.classList.toggle('captureb-on', on);
+  // "Spatial" only needs the "- Slice 1" suffix once extra slice panels are
+  // actually on screen to distinguish it from.
+  document.getElementById('spatial-header-label').textContent = on ? 'Spatial - Slice 1' : 'Spatial';
+
   if (on) {
-    const img  = document.getElementById('select-captureb-img');
-    const name = document.getElementById('captureb-img-name');
-    img.removeAttribute('src');
-    name.textContent = '…';
-    fetch('/api/cloupe_image?path=' + encodeURIComponent(wizardState.cloupeList[1]))
-      .then(r => r.json())
-      .then(data => {
-        if (data.image) {
-          img.src = '/img?path=' + encodeURIComponent(data.image);
-          name.textContent = data.image.split('/').pop();
-        } else {
-          name.textContent = '(no reference image found)';
-        }
-      })
-      .catch(() => { name.textContent = '(error)'; });
+    _rebuildSliceCards();
+  } else {
+    _sliceCardEls().forEach(el => el.remove());
+    wizardState.sliceFlipX = []; wizardState.sliceFlipY = []; wizardState.sliceRotation = [];
   }
 }
 
@@ -1183,20 +1423,42 @@ function startReviewStep() {
   document.getElementById('review-spatial-img').src =
     _imgUrl(wizardState.spatialPath, wizardState.spatialRotation, wizardState.spatialFlipX, wizardState.spatialFlipY);
   document.getElementById('review-spatial-header-label').textContent =
-    wizardState.includeCaptureB ? 'Spatial - Capture A' : 'Spatial';
+    wizardState.includeCaptureB ? 'Spatial - Slice 1' : 'Spatial';
 
-  const bCard = document.getElementById('review-captureb-card');
+  // One review card per cloupeList[1..N-1], mirroring the Step 1 slice
+  // cards — rebuilt fresh each time (cheap, avoids tracking stale state).
+  // Deliberately NOT reusing the "captureb-card" class here: that class has
+  // a global `display:none` base rule in browser.css, only overridden to
+  // `flex` inside `.select-photos.captureb-visible` (Step 1's own
+  // container) — a review card living in #review-body would silently
+  // inherit that `display:none` with no matching override and never show.
+  document.querySelectorAll('#review-body .review-slice-card').forEach(el => el.remove());
   if (wizardState.includeCaptureB) {
-    bCard.style.display = '';
-    fetch('/api/cloupe_image?path=' + encodeURIComponent(wizardState.cloupeList[1]))
-      .then(r => r.json())
-      .then(data => {
-        if (data.image) document.getElementById('review-captureb-img').src =
-          _imgUrl(data.image, wizardState.captureBRotation, wizardState.captureBFlipX, wizardState.captureBFlipY);
-      })
-      .catch(() => {});
-  } else {
-    bCard.style.display = 'none';
+    const meaCard  = document.getElementById('review-mea-card');
+    const photosEl = meaCard.parentElement;
+    for (let k = 1; k < wizardState.cloupeList.length; k++) {
+      const card = document.createElement('div');
+      card.className = 'select-photo-card review-slice-card';
+      const header = document.createElement('div');
+      header.className = 'select-photo-header slice-accent';
+      header.style.setProperty('--slice-accent', sliceColor(k));
+      header.textContent = `Spatial - Slice ${k + 1}`;
+      const imgWrap = document.createElement('div');
+      imgWrap.className = 'select-img-wrap';
+      const img = document.createElement('img');
+      img.className = 'select-img'; img.alt = '';
+      imgWrap.appendChild(img);
+      card.appendChild(header); card.appendChild(imgWrap);
+      photosEl.insertBefore(card, meaCard);
+
+      const kk = k;  // capture per-iteration value for the closure below
+      fetch('/api/cloupe_image?path=' + encodeURIComponent(wizardState.cloupeList[kk]))
+        .then(r => r.json())
+        .then(data => {
+          if (data.image) img.src = _imgUrl(data.image, _sliceRotation(kk), _sliceFlipX(kk), _sliceFlipY(kk));
+        })
+        .catch(() => {});
+    }
   }
 
   const meaCard = document.getElementById('review-mea-card');
@@ -1214,9 +1476,10 @@ function goBackToSelectFromReview() {
   document.getElementById('select-view').classList.add('active');
 }
 
-// Runs whichever alignment workflows are actually needed, in order: two-capture
-// footprint alignment first (if Capture B was included — everything downstream,
-// including MEA, needs that resolved coordinate frame first), then MEA+Spatial.
+// Runs whichever alignment workflows are actually needed, in order:
+// multi-capture footprint alignment first (if extra slices were included —
+// everything downstream, including MEA, needs that resolved coordinate
+// frame first), then MEA+Spatial.
 function startAlignmentWorkflows() {
   document.getElementById('review-view').classList.remove('active');
   if (wizardState.includeCaptureB) {
@@ -1226,8 +1489,10 @@ function startAlignmentWorkflows() {
   }
 }
 
-// ── Step 1.5b — Two-Capture Alignment ─────────────────────────────────────────
-// Reached from startAlignmentWorkflows() when Capture B was toggled on in Step 1.
+// ── Step 1.5b — Multi-Capture Alignment ───────────────────────────────────────
+// Reached from startAlignmentWorkflows() when extra slices were toggled on in
+// Step 1. Each adjacent pair (k-1, k) down the chain gets its own block —
+// see _buildPairBlock() — chain-registered onto the anchor (slice 0) frame.
 
 function startCloupeAlignStep() {
   document.querySelectorAll('.wizard-view.active').forEach(el => el.classList.remove('active'));
@@ -1235,26 +1500,25 @@ function startCloupeAlignStep() {
 
   const status = document.getElementById('cloupe-align-status');
   status.textContent = ''; status.className = 'cloupe-align-status';
-  document.getElementById('cloupe-align-cols').style.display = 'none';
-  document.getElementById('cloupe-align-a-col').innerHTML = '<div class="pipe-col-header">Spatial - Capture A</div>';
-  document.getElementById('cloupe-align-b-col').innerHTML = '<div class="pipe-col-header">Spatial - Capture B</div>';
-  document.getElementById('cloupe-align-final-section').style.display = 'none';
-  stopCloupeAlignAnim();
+  document.getElementById('cloupe-align-pairs').innerHTML = '';
+  document.getElementById('cloupe-align-actions').style.display = 'none';
+  stopAllCloupeAlignAnims();
 
-  // Including Capture B was already decided (Step 1) and reviewed (Review) —
-  // arriving here means "go ahead", so run the alignment immediately.
+  // Including extra slices was already decided (Step 1) and reviewed
+  // (Review) — arriving here means "go ahead", so run the alignment
+  // immediately.
   startCloupeAlign();
 }
 
 function goBackToReviewFromCloupeAlign() {
-  stopCloupeAlignAnim();
+  stopAllCloupeAlignAnims();
   document.getElementById('cloupe-align-view').classList.remove('active');
   document.getElementById('review-view').classList.add('active');
 }
 
 // Shared by submitSelectStep() (plain single-Spatial path), startAlignmentWorkflows()
-// (no Capture B to align), and confirmCloupeAlign()/declineCloupeAlign() (after
-// resolving Capture B) — routes to the MEA pipeline if MEA was selected, else Explore.
+// (no extra slices to align), and confirmCloupeAlign()/declineCloupeAlign() (after
+// resolving them) — routes to the MEA pipeline if MEA was selected, else Explore.
 function _continueAfterSelect() {
   if (wizardState.meaPath) {
     startPipelineStep();
@@ -1263,43 +1527,96 @@ function _continueAfterSelect() {
   }
 }
 
-// ── Two-capture (cloupe × cloupe) alignment pipeline ──────────────────────────
+// ── Multi-capture (cloupe × cloupe chain) alignment pipeline ─────────────────
 
 let _mergedCloupeSpotsCache = null; // last /api/cloupe_merge_spots response, consumed by loadExploreSpots()
 
-// Same idle oscillation as the MEA↔Spatial pipeline (see _makeAlignAnim
-// above), just aimed at the two-capture step's own single canvas — a
-// separate instance so the two pipelines can run independently without
-// stepping on each other's animation state.
-const _cloupeAlignAnim = _makeAlignAnim(['cloupe-align-canvas']);
+// One _makeAlignAnim instance per adjacent pair (keyed by pair index — pair i
+// is between slice i and slice i+1), each aimed at that pair's own canvas —
+// separate instances so every pair's idle oscillation runs independently
+// without stepping on another pair's (or the MEA↔Spatial pipeline's) animation
+// state. Built on demand in startCloupeAlign() as each pair_result streams in.
+const _cloupeChainAnims = new Map();
+function stopAllCloupeAlignAnims() {
+  _cloupeChainAnims.forEach(a => a.stop());
+  _cloupeChainAnims.clear();
+}
 
-function stopCloupeAlignAnim() { _cloupeAlignAnim.stop(); }
-function startCloupeAlignAnim(bPhotoSrc, aPhotoSrc, anim) { _cloupeAlignAnim.play(bPhotoSrc, aPhotoSrc, anim); }
+// Builds the (initially step-only) DOM for pairing slice prevK onto slice
+// curK — two columns for each side's own mask-extraction steps, plus a
+// final section (masks/animation/fit) shown once that pair's alignment
+// finishes streaming. Column headers are colored by each slice's own
+// sliceColor(), consistent with the Step 1 cards and the Z slider/Explore
+// dots (Stage 5/6) — not the old fixed Spatial/Capture-B hues, since a
+// slice's role (fixed target vs. moving domain) changes from one pair to
+// the next.
+function _buildPairBlock(pairIdx, prevK, curK) {
+  const block = document.createElement('div');
+  block.className = 'cloupe-pair-block';
+  block.dataset.pair = String(pairIdx);
+  block.innerHTML = `
+    <div class="cloupe-pair-label">Slice ${prevK + 1} &rarr; Slice ${curK + 1}</div>
+    <div class="pipe-cols">
+      <div class="pipe-col" data-pair-side="0"><div class="pipe-col-header slice-accent" style="--slice-accent:${sliceColor(prevK)}">Slice ${prevK + 1}</div></div>
+      <div class="pipe-col" data-pair-side="1"><div class="pipe-col-header slice-accent" style="--slice-accent:${sliceColor(curK)}">Slice ${curK + 1}</div></div>
+    </div>
+    <div class="pipe-final-section" style="display:none">
+      <div class="pipe-final-cols">
+        <img class="pipe-final-img" alt="Slice ${prevK + 1} tissue mask">
+        <img class="pipe-final-img" alt="Slice ${curK + 1} tissue mask">
+      </div>
+      <div class="pipe-method-cols">
+        <div class="pipe-method-card selected">
+          <div class="pipe-anim-row"><canvas id="cloupe-align-canvas-${pairIdx}" class="pipe-anim-canvas" width="400" height="400"></canvas></div>
+          <div class="pipe-anim-stats"></div>
+        </div>
+      </div>
+    </div>`;
+  return block;
+}
 
 async function startCloupeAlign() {
-  const a = wizardState.cloupeList[0], b = wizardState.cloupeList[1];
+  const cloupes = wizardState.cloupeList;
   const status  = document.getElementById('cloupe-align-status');
-  const colsEl  = document.getElementById('cloupe-align-cols');
-  const aCol    = document.getElementById('cloupe-align-a-col');
-  const bCol    = document.getElementById('cloupe-align-b-col');
-  const finalEl = document.getElementById('cloupe-align-final-section');
+  const pairsEl = document.getElementById('cloupe-align-pairs');
+  const actions = document.getElementById('cloupe-align-actions');
+  const nPairs  = cloupes.length - 1;
 
-  finalEl.style.display = 'none';
-  colsEl.style.display = '';
-  aCol.innerHTML = '<div class="pipe-col-header">Spatial - Capture A</div>';
-  bCol.innerHTML = '<div class="pipe-col-header">Spatial - Capture B</div>';
+  actions.style.display = 'none';
+  pairsEl.innerHTML = '';
   status.className = 'cloupe-align-status';
-  status.textContent = 'Extracting tissue footprints… (~20 s)';
-  stopCloupeAlignAnim();
+  status.textContent = `Extracting tissue footprints for ${cloupes.length} slices… (~${cloupes.length * 10} s)`;
+  stopAllCloupeAlignAnims();
+
+  // Pre-build every pair block up front (headers only) so incoming
+  // per-slice `step` messages have somewhere to land as they stream in — a
+  // slice's own extraction steps are shown in every pair block that
+  // references it (as the fixed side of one pair and/or the moving side of
+  // the next).
+  const sliceToCols = new Map();  // slice index -> [colEl, ...]
+  for (let pairIdx = 0; pairIdx < nPairs; pairIdx++) {
+    const prevK = pairIdx, curK = pairIdx + 1;
+    const block = _buildPairBlock(pairIdx, prevK, curK);
+    pairsEl.appendChild(block);
+    const cols = block.querySelectorAll('.pipe-col');
+    [prevK, curK].forEach((k, i) => {
+      if (!sliceToCols.has(k)) sliceToCols.set(k, []);
+      sliceToCols.get(k).push(cols[i]);
+    });
+  }
 
   try {
-    // Capture A's rotation/flips reuse the Spatial card's controls (same
-    // image); Capture B has its own. Both actually feed the alignment now —
+    // Each slice's own rotation/flips actually feed the alignment now —
     // rotating/flipping a photo without also transforming its spots would
-    // drift them apart.
-    const flipQs = `&a_rotation=${wizardState.spatialRotation}&a_flip_x=${wizardState.spatialFlipX ? '1' : '0'}&a_flip_y=${wizardState.spatialFlipY ? '1' : '0'}` +
-                   `&b_rotation=${wizardState.captureBRotation}&b_flip_x=${wizardState.captureBFlipX ? '1' : '0'}&b_flip_y=${wizardState.captureBFlipY ? '1' : '0'}`;
-    const resp    = await fetch('/api/cloupe_align_stream?a=' + encodeURIComponent(a) + '&b=' + encodeURIComponent(b) + flipQs);
+    // drift them apart. Slice 0 (the anchor) reuses the Spatial card's own
+    // controls; the rest have their own (see _sliceRotation()/_sliceFlipX/Y()).
+    const entries = cloupes.map((path, k) => ({
+      path, rotation: _sliceRotation(k), flip_x: _sliceFlipX(k), flip_y: _sliceFlipY(k),
+    }));
+    const resp = await fetch('/api/cloupe_align_stream', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ entries }),
+    });
     const reader  = resp.body.getReader();
     const decoder = new TextDecoder();
     let buf = '', done = false;
@@ -1318,24 +1635,31 @@ async function startCloupeAlign() {
         if (msg.type === 'step') {
           // Reuses the same step-card builder as the MEA↔Spatial pipeline
           // (Step 2), for a two-column step-by-step view in the same style.
-          const col = msg.side === 'a' ? aCol : bCol;
-          col.appendChild(_buildStepCard(msg.label, msg.image));
-          status.textContent = `${msg.side === 'a' ? 'Capture A' : 'Capture B'}: step ${msg.index + 1} of ${msg.total}`;
-        } else if (msg.type === 'final') {
-          document.getElementById('cloupe-align-mask-a').src = msg.a_mask_img;
-          document.getElementById('cloupe-align-mask-b').src = msg.b_mask_img;
-          document.getElementById('cloupe-align-fit').innerHTML = _animStatsHtml(msg.alignment);
-          finalEl.style.display = '';
-          wizardState.cloupeAlignFit = msg.alignment.fit;
-          status.textContent = 'Done — review the fit below, then confirm or retry';
-          status.classList.add(msg.alignment.fit >= 0.6 ? 'ok' : 'err');
-          startCloupeAlignAnim(msg.b_photo, msg.a_photo, msg.alignment);
+          const cols = sliceToCols.get(msg.side) || [];
+          cols.forEach(col => col.appendChild(_buildStepCard(msg.label, msg.image)));
+          status.textContent = `Slice ${msg.side + 1}: step ${msg.index + 1} of ${msg.total}`;
+        } else if (msg.type === 'pair_result') {
+          const [prevK, curK] = msg.pair;
+          const pairIdx = prevK;
+          const block = pairsEl.querySelector(`.cloupe-pair-block[data-pair="${pairIdx}"]`);
+          if (!block) continue;
+          const imgs = block.querySelectorAll('.pipe-final-img');
+          imgs[0].src = msg.mask_imgs[0];
+          imgs[1].src = msg.mask_imgs[1];
+          block.querySelector('.pipe-anim-stats').innerHTML = _animStatsHtml(msg.alignment);
+          block.querySelector('.pipe-final-section').style.display = '';
+          const anim = _makeAlignAnim([`cloupe-align-canvas-${pairIdx}`]);
+          _cloupeChainAnims.set(pairIdx, anim);
+          anim.play(msg.photos[1], msg.photos[0], msg.alignment);
+          status.textContent = `Pair ${pairIdx + 1}/${nPairs} done — fit ${(msg.fit * 100).toFixed(0)}%`;
         } else if (msg.type === 'error') {
           status.textContent = 'Error: ' + msg.message;
           status.classList.add('err');
         }
       }
     }
+    status.textContent = "Done — review each pair's fit below, then confirm or retry";
+    actions.style.display = '';
   } catch (e) {
     status.textContent = 'Error: ' + e.message;
     status.classList.add('err');
@@ -1343,32 +1667,36 @@ async function startCloupeAlign() {
 }
 
 async function confirmCloupeAlign() {
-  const a = wizardState.cloupeList[0], b = wizardState.cloupeList[1];
-  const status = document.getElementById('cloupe-align-status');
+  const cloupes = wizardState.cloupeList;
+  const status  = document.getElementById('cloupe-align-status');
   status.textContent = 'Merging spot sets…';
   status.className = 'cloupe-align-status';
   try {
-    const flipQs = `&a_rotation=${wizardState.spatialRotation}&a_flip_x=${wizardState.spatialFlipX ? '1' : '0'}&a_flip_y=${wizardState.spatialFlipY ? '1' : '0'}` +
-                   `&b_rotation=${wizardState.captureBRotation}&b_flip_x=${wizardState.captureBFlipX ? '1' : '0'}&b_flip_y=${wizardState.captureBFlipY ? '1' : '0'}`;
-    const data = await fetch('/api/cloupe_merge_spots?a=' + encodeURIComponent(a) + '&b=' + encodeURIComponent(b) + flipQs)
-      .then(r => r.json());
-    wizardState.cloupePathA     = a;
-    wizardState.cloupePathB     = b;
-    wizardState.cloupePath      = a;  // primary/back-compat single-path slot
+    const entries = cloupes.map((path, k) => ({
+      path, rotation: _sliceRotation(k), flip_x: _sliceFlipX(k), flip_y: _sliceFlipY(k),
+    }));
+    const data = await fetch('/api/cloupe_merge_spots', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ entries }),
+    }).then(r => r.json());
+
+    wizardState.cloupePaths     = cloupes.slice();
+    wizardState.cloupePath      = cloupes[0];  // primary/back-compat single-path slot
     wizardState.crossCloupeMode = 'merged';
-    wizardState.cloupeAlignFit  = data.fit;
-    // Capture A's tissue photo becomes "the" Spatial reference image from here
-    // on — all spots (including B's, now warped) live in its pixel space, so
-    // MEA alignment (if turned on) needs to target it, not whatever the Step 1
-    // Spatial dropdown happened to have selected before this ran.
-    wizardState.spatialPath = data.img_a_path;
+    wizardState.cloupeAlignFits = data.fits;
+    // The anchor's tissue photo becomes "the" Spatial reference image from
+    // here on — all spots (including every other slice's, now warped) live
+    // in its pixel space, so MEA alignment (if turned on) needs to target
+    // it, not whatever the Step 1 Spatial dropdown happened to have
+    // selected before this ran.
+    wizardState.spatialPath = data.img_paths[0];
     // NOT resetting spatialFlipX/Y here (unlike the pre-flip-support version
     // of this code) — the merge just baked those exact flip values into the
     // merged spot coordinates server-side, so Explore/Step 2 must keep
-    // requesting capture A's photo with the same flips or the tissue photo
+    // requesting the anchor's photo with the same flips or the tissue photo
     // and the spots painted on it will drift apart.
     const spSel = document.getElementById('spatial-img-select');
-    if (Array.from(spSel.options).some(o => o.value === data.img_a_path)) spSel.value = data.img_a_path;
+    if (Array.from(spSel.options).some(o => o.value === data.img_paths[0])) spSel.value = data.img_paths[0];
     _mergedCloupeSpotsCache = data;
     refreshSelectPhotos();
     // MEA (if toggled on) was already decided back on Step 1 and reviewed in
@@ -1384,15 +1712,15 @@ async function confirmCloupeAlign() {
 
 async function declineCloupeAlign() {
   const chosen = wizardState.cloupeList[0];
-  wizardState.cloupePathA     = chosen;
-  wizardState.cloupePathB     = null;
+  wizardState.cloupePaths     = [chosen];
   wizardState.cloupePath      = chosen;
   wizardState.crossCloupeMode = 'single';
+  wizardState.cloupeAlignFits = [];
   _mergedCloupeSpotsCache = null;
-  stopCloupeAlignAnim();
+  stopAllCloupeAlignAnims();
 
   const status = document.getElementById('cloupe-align-status');
-  status.textContent = 'Continuing with one capture…';
+  status.textContent = 'Continuing with the anchor slice only…';
   status.className = 'cloupe-align-status';
 
   // Point the Spatial reference image at whichever photo actually belongs to
@@ -1425,14 +1753,15 @@ let expSpots          = null;   // [{barcode, x, y, cluster?, source?, src_idx?}
                                  // cluster is absent for merged (two-capture) spots — see clusterRgb()
 let expClusterColors  = null;   // ['rgb(r,g,b)', ...] indexed by cluster id (Loupe Graph-based palette); null in merged mode
 let expClusterNames   = null;   // ['Cluster 1', ...] indexed by cluster id; null in merged mode
-let expZSlice         = 0;      // active capture in two-capture 'merged' mode: 0 = capture A, 1 = capture B
+let expZSlice         = 0;      // active slice index in multi-capture 'merged' mode: 0..cloupeList.length-1
 // Per-capture reference tiff path + native (un-warped) pixel dimensions, from
 // merged_cloupe_spots() — lets the Spatial side panel show each capture's own
 // photo (at its own native scale) when the Z slider selects it, rather than
-// always showing capture A's photo under capture B's warped-into-A spots.
-let expImgAPath = null, expImgBPath = null;
-let expImgAW = 3000, expImgAH = 3000;
-let expImgBW = 3000, expImgBH = 3000;
+// always showing the anchor's photo under every other slice's warped-into-
+// anchor spots. Parallel arrays indexed by slice index (see data.img_paths/
+// img_dims in loadExploreSpots()).
+let expImgPaths = [];
+let expImgDims  = [];  // [[w,h], ...]
 let expElecSp         = null;   // [{ch_idx, row, col, rms_uv, x_sp, y_sp}] electrodes in Spatial coords
 let expOutlines       = null;   // {mea: [[x,y],...], spatial: [[x,y],...]} tissue mask hulls, Spatial coords
 let expShowOutlines   = false;
@@ -1495,10 +1824,10 @@ let _lassoSizeWarning = null;
 // have one branch per named global (see kairns/Manual-Audit.md, finding #2).
 //
 // "Slice vs Slice" (ab) deliberately isn't in here: it's one loop split by
-// *source* (capture A vs capture B), always cross-capture, not two
-// independently-drawn polygons — forcing it into this shape would be fake
-// symmetry, not real deduplication — so it keeps its own bespoke
-// expLassoABPoly/expLassoABSpotsA/expLassoABSpotsB below.
+// *source* (across every aligned slice at once), always multi-capture, not
+// two independently-drawn polygons — forcing it into this shape would be
+// fake symmetry, not real deduplication — so it keeps its own bespoke
+// expLassoABPoly/expLassoChainSpotsBySlice below.
 const lassoRegions = {
   uni:   { poly: null, spots: null, elecs: null },
   loc:   { poly: null, spots: null, elecs: null },
@@ -1506,11 +1835,11 @@ const lassoRegions = {
   zoneB: { poly: null, spots: null, elecs: null },
 };
 
-// "Slice vs Slice" lasso mode (two-capture only) — a single loop compared across both
-// aligned captures rather than two loops compared within one capture.
-let expLassoABPoly   = null;   // completed loop (world coords), same frame as Uni/Loc
-let expLassoABSpotsA = null;   // capture-A spot indices (into expSpots) inside the loop
-let expLassoABSpotsB = null;   // capture-B spot indices (into expSpots) inside the loop
+// "Slice vs Slice" lasso mode (multi-capture only) — a single loop compared
+// across every aligned slice at once, rather than two loops compared within
+// one capture.
+let expLassoABPoly = null;              // completed loop (world coords), same frame as Uni/Loc
+let expLassoChainSpotsBySlice = [];     // [spot indices (into expSpots) inside the loop, one array per slice]
 let expTraceVMax = 50;  // fixed y-axis for all traces (µV), set when BRW loads
 let expImgBitmap = null;
 
@@ -1623,19 +1952,19 @@ function restartWizard() {
   stopTimePlay();
   stopPipeAnimation();
   stopExpAnimation();
-  stopCloupeAlignAnim();
+  stopAllCloupeAlignAnims();
   wizardState.alignMethod = 'snug';
   document.getElementById('explore-view').classList.remove('active');
   document.getElementById('pipeline-view').classList.remove('active');
   document.getElementById('cloupe-align-view').classList.remove('active');
   document.getElementById('review-view').classList.remove('active');
   document.getElementById('select-view').classList.add('active');
-  // Collapse MEA / Capture B panels back to default
+  // Collapse MEA / slice-card panels back to default
   const photos = document.getElementById('select-photos');
   const meaBtn = document.getElementById('mea-toggle-btn');
   photos.classList.remove('mea-visible');
   if (meaBtn) { meaBtn.textContent = '+ Add MEA alignment'; meaBtn.classList.remove('mea-on'); }
-  resetCaptureBPanel();
+  resetSliceCards();
   const sel = document.getElementById('exp-select');
   if (sel.options.length > 1) {
     sel.selectedIndex = 1;
@@ -2110,22 +2439,24 @@ async function loadExploreSpots(cloupePath) {
     if (wizardState.crossCloupeMode === 'merged') {
       // Prefer the already-fetched merge result from confirmCloupeAlign() —
       // refetch only if it's missing (e.g. the wizard state survived a reload).
-      data = _mergedCloupeSpotsCache || await fetch(
-        '/api/cloupe_merge_spots?a=' + encodeURIComponent(wizardState.cloupePathA) +
-        '&b=' + encodeURIComponent(wizardState.cloupePathB)
-      ).then(r => r.json());
+      data = _mergedCloupeSpotsCache || await fetch('/api/cloupe_merge_spots', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entries: wizardState.cloupePaths.map((path, k) => ({
+          path, rotation: _sliceRotation(k), flip_x: _sliceFlipX(k), flip_y: _sliceFlipY(k),
+        })) }),
+      }).then(r => r.json());
       _mergedCloupeSpotsCache = data;
       expSpots         = data.spots;
-      expClusterColors = null;   // clustering is dropped entirely in two-capture mode
+      expClusterColors = null;   // clustering is dropped entirely in multi-capture mode
       expClusterNames  = null;
       expSpatialW = data.img_w;
       expSpatialH = data.img_h;
-      expImgAPath = data.img_a_path; expImgBPath = data.img_b_path;
-      expImgAW = data.img_a_w; expImgAH = data.img_a_h;
-      expImgBW = data.img_b_w; expImgBH = data.img_b_h;
+      expImgPaths = data.img_paths;
+      expImgDims  = data.img_dims;
       updateZSliceUI();
+      const totalGenes = data.n_genes.reduce((a, b) => a + b, 0);
       document.getElementById('exp-spot-detail').textContent =
-        `${_visibleSpotCount()} spots — captures aligned (fit ${(data.fit * 100).toFixed(0)}%) · ${data.n_genes_a + data.n_genes_b} genes total, no clustering`;
+        `${_visibleSpotCount()} spots — ${data.fits.length + 1} slices aligned (min fit ${(Math.min(...data.fits) * 100).toFixed(0)}%) · ${totalGenes} genes total, no clustering`;
     } else {
       data = await fetch('/api/cloupe_spots?path=' + encodeURIComponent(cloupePath) +
                           '&rotation=' + wizardState.spatialRotation).then(r => r.json());
@@ -2167,19 +2498,20 @@ async function loadExploreSpots(cloupePath) {
 }
 
 // Which .cloupe file a merged-mode spot's per-spot API calls (gene expr,
-// gene compare) should route to — 'a' for single-capture / non-merged mode too.
+// gene compare) should route to — spot.source is a numeric slice index
+// (0..N-1) in merged mode, absent/undefined for single-capture mode.
 function _spotCloupePath(spot) {
-  if (spot && spot.source === 'b') return wizardState.cloupePathB || expCloupePath;
-  return wizardState.cloupePathA || expCloupePath;
+  if (spot && typeof spot.source === 'number') return wizardState.cloupePaths[spot.source] || expCloupePath;
+  return wizardState.cloupePaths[0] || expCloupePath;
 }
 
-// Two-capture mode shows one capture's spots at a time (see the Z slider) —
+// Multi-capture mode shows one slice's spots at a time (see the Z slider) —
 // everywhere spots are drawn, hover-tested, or lasso-tested must skip spots
-// belonging to the inactive slice, or a hidden capture's dots would still be
+// belonging to an inactive slice, or a hidden slice's dots would still be
 // clickable/selectable underneath the visible one.
 function _spotVisible(spot) {
   if (wizardState.crossCloupeMode !== 'merged') return true;
-  return spot.source === (expZSlice === 0 ? 'a' : 'b');
+  return spot.source === expZSlice;
 }
 
 function _visibleSpotCount() {
@@ -2188,10 +2520,9 @@ function _visibleSpotCount() {
   return expSpots.reduce((n, s) => n + (_spotVisible(s) ? 1 : 0), 0);
 }
 
-// ── Z slider — switches which capture's spots are shown/interactive in
-// two-capture mode (see _spotVisible()). Only capture A/B exist today, so
-// it's a two-stop slider, but framed as a Z axis so it reads naturally if
-// more captures/slices are supported later.
+// ── Z slider — switches which slice's spots are shown/interactive in
+// multi-capture mode (see _spotVisible()) — a real N-stop slider, one stop
+// per aligned slice.
 
 function updateZSliceUI() {
   const ctrl   = document.getElementById('exp-zslice-controls');
@@ -2204,43 +2535,45 @@ function updateZSliceUI() {
     return;
   }
   expZSlice = 0;
-  document.getElementById('exp-zslice-slider').value = 0;
+  const slider = document.getElementById('exp-zslice-slider');
+  slider.max = Math.max(1, wizardState.cloupePaths.length - 1);
+  slider.value = 0;
   _updateZSliceLabel();
   updateSpatialPanelImage();
 }
 
 function _updateZSliceLabel() {
   const label = document.getElementById('exp-zslice-label');
-  const path  = expZSlice === 0 ? wizardState.cloupePathA : wizardState.cloupePathB;
+  const path  = wizardState.cloupePaths[expZSlice];
   const name  = path ? path.split('/').pop().replace(/\.cloupe$/i, '') : '';
-  label.textContent = (expZSlice === 0 ? 'Capture A' : 'Capture B') + (name ? ` — ${name}` : '');
+  label.textContent = `Slice ${expZSlice + 1}` + (name ? ` — ${name}` : '');
 }
 
-// The Spatial side panel's own reference photo follows the Z slider in merged
-// (two-capture) mode — capture A's native tiff+coords at Z=0, capture B's own
-// native tiff+coords at Z=1 — rather than always showing capture A's photo
-// under capture B's warped-into-A spot positions. See _spatialPanelDims() and
-// spotToCanvas()'s use of x_native/y_native for the matching coordinate side
-// of this. No-op outside merged mode — that panel already shows the single
-// selected Spatial image, unaffected.
+// The Spatial side panel's own reference photo follows the Z slider in
+// merged (multi-capture) mode — each slice's own native tiff+coords at its
+// own Z position — rather than always showing the anchor's photo under
+// every other slice's warped-into-anchor spot positions. See
+// _spatialPanelDims() and spotToCanvas()'s use of x_native/y_native for the
+// matching coordinate side of this. No-op outside merged mode — that panel
+// already shows the single selected Spatial image, unaffected.
 function updateSpatialPanelImage() {
   if (wizardState.crossCloupeMode !== 'merged') return;
   const spImg = document.getElementById('exp-spatial-img');
-  const path  = expZSlice === 0 ? expImgAPath : expImgBPath;
+  const path  = expImgPaths[expZSlice];
   if (path) {
     // Flip is intentionally still hardcoded off here (pre-existing gap, not
     // fixed by this change — see plan) even though this photo's overlaid
     // x_native/y_native spot coords ARE flip-adjusted server-side. Rotation,
     // unlike flip, changes the photo's own pixel dimensions though, and
-    // img_a_w/h / img_b_w/h (used by _spatialPanelDims below) already come
-    // back rotation-swapped from merged_cloupe_spots — so rotation has to be
+    // img_dims[k] (used by _spatialPanelDims below) already comes back
+    // rotation-swapped from merged_cloupe_spots — so rotation has to be
     // applied here or the displayed bitmap would stretch against that math.
-    const rotation = expZSlice === 0 ? wizardState.spatialRotation : wizardState.captureBRotation;
+    const rotation = _sliceRotation(expZSlice);
     spImg.src = _imgUrl(path, rotation, false, false);
     spImg.style.display = '';
   }
   document.getElementById('exp-spatial-panel-label').textContent =
-    (expZSlice === 0 ? 'Spatial - Capture A' : 'Spatial - Capture B') + ' — Visium Spots';
+    `Spatial - Slice ${expZSlice + 1} — Visium Spots`;
   sizeSpatialCanvas();
   renderSpatialCanvas();
 }
@@ -2285,8 +2618,8 @@ _onExploreDomReady(() =>
 // Spatial image's size (expSpatialW/H — also the shared/warped frame extent
 // used by the projected overlay, unaffected by any of this).
 function _spatialPanelDims() {
-  if (wizardState.crossCloupeMode === 'merged') {
-    return expZSlice === 0 ? [expImgAW, expImgAH] : [expImgBW, expImgBH];
+  if (wizardState.crossCloupeMode === 'merged' && expImgDims[expZSlice]) {
+    return expImgDims[expZSlice];
   }
   return [expSpatialW, expSpatialH];
 }
@@ -2301,25 +2634,28 @@ function getSpatialDrawParams() {
 }
 
 function spotToCanvas(spot, sdp) {
-  // Capture B's spots carry both the shared/warped-into-A frame (x/y, used by
-  // the projected overlay) and their own native coords (x_native/y_native) —
-  // the Spatial side panel shows capture B's own photo when Z-sliced to it,
-  // so it needs the native coordinates to land in the right place on it.
-  // Plain {x,y} objects (e.g. mask-outline points) have no .source and fall
-  // through to the plain x/y branch unchanged.
-  const useNative = wizardState.crossCloupeMode === 'merged' && spot.source === 'b';
+  // Every non-anchor slice's spots carry both the shared/warped-into-anchor
+  // frame (x/y, used by the projected overlay) and their own native coords
+  // (x_native/y_native) — the Spatial side panel shows that slice's own
+  // photo when Z-sliced to it, so it needs the native coordinates to land
+  // in the right place on it. Plain {x,y} objects (e.g. mask-outline
+  // points) have no .source and fall through to the plain x/y branch
+  // unchanged; the anchor (source 0) also uses x/y since it's never warped.
+  const useNative = wizardState.crossCloupeMode === 'merged' &&
+    typeof spot.source === 'number' && spot.source !== 0;
   const x = useNative ? spot.x_native : spot.x;
   const y = useNative ? spot.y_native : spot.y;
   return { x: sdp.drawX + x * sdp.sc, y: sdp.drawY + y * sdp.sc };
 }
 
 // Loupe Browser "Graph-based" cluster color, as 'r,g,b' — gray for unassigned (-1).
-// Two-capture ('merged') mode drops clustering entirely (each capture's Graph-based
-// run has its own unrelated cluster-id space) — dots there get a flat per-slice
-// color instead, matching the Z slider's A/B accent colors.
+// Multi-capture ('merged') mode drops clustering entirely (each capture's
+// Graph-based run has its own unrelated cluster-id space) — dots there get
+// a flat per-slice color instead, matching the Z slider/Step 1 cards'
+// slice-identity accents (see sliceColorRgb()).
 function clusterRgb(spot) {
   if (wizardState.crossCloupeMode === 'merged') {
-    return spot.source === 'b' ? '180,140,240' : '255,160,40';
+    return sliceColorRgb(spot.source || 0);
   }
   const c = expClusterColors?.[spot.cluster];
   return c ? `${c[0]},${c[1]},${c[2]}` : '130,130,130';
@@ -2344,11 +2680,11 @@ function renderSpatialCanvas() {
   const sdp = getSpatialDrawParams();
 
   // Mask outline (Spatial, in expSpots'/expSpatialW,H pixel coordinates) — this
-  // was computed against capture A's tissue mask (for MEA alignment), so only
-  // draw it while the panel is actually showing capture A's frame; it doesn't
-  // apply to capture B's own native photo.
-  const onCaptureBNative = wizardState.crossCloupeMode === 'merged' && expZSlice === 1;
-  if (expShowOutlines && expOutlines && expOutlines.spatial && !onCaptureBNative) {
+  // was computed against the anchor's tissue mask (for MEA alignment), so only
+  // draw it while the panel is actually showing the anchor's frame; it doesn't
+  // apply to any other slice's own native photo.
+  const onOtherSliceNative = wizardState.crossCloupeMode === 'merged' && expZSlice !== 0;
+  if (expShowOutlines && expOutlines && expOutlines.spatial && !onOtherSliceNative) {
     ctx.beginPath();
     expOutlines.spatial.forEach(([wx, wy], i) => {
       const p = spotToCanvas({ x: wx, y: wy }, sdp);
@@ -2876,7 +3212,7 @@ function setLassoTarget(t) {
 function toggleLassoTarget(t) {
   if (expMode !== 'lasso') return;
   if (expLassoTarget === t) {
-    if (t === 'ab') { expLassoABPoly = null; expLassoABSpotsA = null; expLassoABSpotsB = null; }
+    if (t === 'ab') { expLassoABPoly = null; expLassoChainSpotsBySlice = []; }
     else if (lassoRegions[t]) { lassoRegions[t].poly = null; lassoRegions[t].spots = null; lassoRegions[t].elecs = null; }
     _lassoClipWarning = null; _lassoSizeWarning = null;
     _lassoDrawPath = null; _lassoDragging = false;
@@ -2917,10 +3253,10 @@ function computeLassoSelections() {
     if (!poly || poly.length < 3 || !expElecSp) return null;
     return expElecSp.filter(e => pointInPolygonWorld(e.x_sp, e.y_sp, poly));
   }
-  // "A vs B" mode: one loop, split by source rather than by Universe/Local —
-  // deliberately ignores the Z slider (_spotVisible) since the whole point is
-  // to see both captures' spots in this region at once, regardless of which
-  // one is currently the visible/interactive slice.
+  // "Slice vs Slice" mode: one loop, split by source rather than by
+  // Universe/Local — deliberately ignores the Z slider (_spotVisible) since
+  // the whole point is to see every slice's spots in this region at once,
+  // regardless of which one is currently the visible/interactive slice.
   function spotsInPolyBySource(poly, src) {
     if (!poly || poly.length < 3 || !expSpots) return null;
     const r = [];
@@ -2954,8 +3290,7 @@ function computeLassoSelections() {
   lassoRegions.loc.elecs = elecsInPoly(lassoRegions.loc.poly);
 
   if (wizardState.crossCloupeMode === 'merged') {
-    expLassoABSpotsA = spotsInPolyBySource(expLassoABPoly, 'a');
-    expLassoABSpotsB = spotsInPolyBySource(expLassoABPoly, 'b');
+    expLassoChainSpotsBySlice = wizardState.cloupePaths.map((_, k) => spotsInPolyBySource(expLassoABPoly, k));
   }
 
   // Zone vs Zone: no containment assumption — both regions computed
@@ -2973,7 +3308,7 @@ function clearLasso() {
   for (const key of Object.keys(lassoRegions)) {
     lassoRegions[key].poly = null; lassoRegions[key].spots = null; lassoRegions[key].elecs = null;
   }
-  expLassoABPoly = null; expLassoABSpotsA = null; expLassoABSpotsB = null;
+  expLassoABPoly = null; expLassoChainSpotsBySlice = [];
   _lassoClipWarning = null; _lassoSizeWarning = null;
   setLassoTarget(null);
   renderProjectedCanvas();
@@ -2986,7 +3321,7 @@ function _clusterBreakdown(spots, containerEl) {
     return;
   }
   if (wizardState.crossCloupeMode === 'merged') {
-    containerEl.innerHTML = '<div class="lasso-no-data">no clustering in two-capture mode</div>';
+    containerEl.innerHTML = '<div class="lasso-no-data">no clustering in multi-capture mode</div>';
     return;
   }
   if (!spots?.length) {
@@ -3060,9 +3395,14 @@ function renderLassoSidebar() {
 
   if (hasAB) {
     const abCounts = document.getElementById('lasso-ab-counts');
-    if (expLassoABSpotsA !== null && expLassoABSpotsB !== null)
-      abCounts.textContent = `A: ${expLassoABSpotsA.length} · B: ${expLassoABSpotsB.length} spots`;
+    if (expLassoChainSpotsBySlice.length && expLassoChainSpotsBySlice.every(s => s !== null))
+      abCounts.textContent = expLassoChainSpotsBySlice.map((s, k) => `S${k + 1}: ${s.length}`).join(' · ') + ' spots';
     else abCounts.textContent = 'computing…';
+    const legendEl = document.getElementById('lasso-ab-legend');
+    if (legendEl) {
+      legendEl.innerHTML = wizardState.cloupePaths.map((_, k) =>
+        `<span><i style="background:rgb(${sliceColorRgb(k)})"></i>Slice ${k + 1}</span>`).join('');
+    }
     fetchLassoABComparison();
   }
 
@@ -3131,12 +3471,12 @@ function fetchLassoRegionComparison(aKey, bKey, opts) {
   statusEl.textContent = '';
   _lassoSetLoading(true, `Comparing ${regionB.spots.length} vs ${regionA.spots.length} spots…`);
   requestAnimationFrame(() => setTimeout(() => {
-    // The Z slider shows one capture's spots at a time in two-capture mode
+    // The Z slider shows one slice's spots at a time in multi-capture mode
     // (see _spotVisible()), so a lasso selection is always single-source —
     // route to whichever cloupe file is active, using each spot's own local
     // index (src_idx) rather than its position in the merged array.
     const path = wizardState.crossCloupeMode === 'merged'
-      ? (expZSlice === 0 ? wizardState.cloupePathA : wizardState.cloupePathB)
+      ? wizardState.cloupePaths[expZSlice]
       : expCloupePath;
     const aIdxs = regionA.spots.map(i => expSpots[i].src_idx ?? i);
     const bIdxs = regionB.spots.map(i => expSpots[i].src_idx ?? i);
@@ -3155,36 +3495,36 @@ function fetchLassoComparison() {
   });
 }
 
-// "A vs B" mode: one loop, split by source — Universe/Local-style enrichment
-// scoring but Universe = this region's spots in capture A, Local = the same
-// region's spots in capture B, via the multi-source backend endpoint (the
-// two sets come from different .cloupe files with unrelated gene indices).
+// "Slice vs Slice" mode: one loop, one lassoed region's gene expression
+// shown across every aligned slice at once — via the N-way backend endpoint
+// (each slice's spots come from a different .cloupe file with unrelated
+// gene indices, and there's no single "enrichment ratio" once more than 2
+// series are being compared — see load_gene_expr_compare_multi).
+function _lassoChainSources() {
+  return wizardState.cloupePaths.map((path, k) => ({
+    path, indices: (expLassoChainSpotsBySlice[k] || []).map(i => expSpots[i].src_idx),
+  }));
+}
+
 function fetchLassoABComparison() {
   const chartEl  = document.getElementById('lasso-ab-gene-chart');
   const statusEl = document.getElementById('lasso-ab-gene-status');
-  if (!expLassoABSpotsA?.length || !expLassoABSpotsB?.length) {
+  const hasAnySpots = expLassoChainSpotsBySlice.some(s => s?.length);
+  if (!expLassoChainSpotsBySlice.length || !hasAnySpots) {
     statusEl.textContent = expLassoABPoly
-      ? 'no spots from one (or both) captures in this loop'
+      ? 'no spots from any slice in this loop'
       : 'draw one loop over tissue';
     chartEl.getContext('2d').clearRect(0, 0, chartEl.width, chartEl.height);
     return;
   }
   statusEl.textContent = '';
-  _lassoSetLoading(true, `Comparing ${expLassoABSpotsA.length} (A) vs ${expLassoABSpotsB.length} (B) spots…`);
+  const counts = expLassoChainSpotsBySlice.map(s => (s || []).length);
+  _lassoSetLoading(true, `Comparing ${counts.join('/')} spots across ${counts.length} slices…`);
   requestAnimationFrame(() => setTimeout(() => {
-    const aIdxs = expLassoABSpotsA.map(i => expSpots[i].src_idx);
-    const bIdxs = expLassoABSpotsB.map(i => expSpots[i].src_idx);
-    _postJson('/api/cloupe_gene_compare', {
-      path: wizardState.cloupePathA, uni: aIdxs.join(','), loc: '',
-      path_b: wizardState.cloupePathB, uni_b: '', loc_b: bIdxs.join(','), n: 12,
-    })
+    _postJson('/api/cloupe_gene_compare_multi', { sources: _lassoChainSources(), n: 12 })
       .then(d => {
         _lassoSetLoading(false);
-        drawLassoCompareChart(d, {
-          canvasId: 'lasso-ab-gene-chart', statusId: 'lasso-ab-gene-status',
-          aLabel: 'Capture A', bLabel: 'Capture B',
-          aColor: 'rgba(255,160,40,0.55)', bColor: 'rgba(180,140,240,0.85)',
-        });
+        drawLassoCompareChartMulti(d, { canvasId: 'lasso-ab-gene-chart', statusId: 'lasso-ab-gene-status' });
       })
       .catch(() => { _lassoSetLoading(false); statusEl.textContent = 'error'; });
   }, 0));
@@ -3213,8 +3553,8 @@ function fetchLassoZoneComparison() {
 // CSV as a Blob, then trigger a save via an object URL rather than
 // navigating an <a href> to the endpoint directly (which would have to be a
 // GET to work as a plain link).
-function _downloadCsvViaPost(body, filename) {
-  fetch('/api/cloupe_gene_compare_csv', {
+function _downloadCsvViaPost(body, filename, url = '/api/cloupe_gene_compare_csv') {
+  fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -3239,7 +3579,7 @@ function downloadLassoRegionCsv(aKey, bKey, aLabel, bLabel, filename, emptyMsg) 
   const regionA = lassoRegions[aKey], regionB = lassoRegions[bKey];
   if (!regionA.spots?.length || !regionB.spots?.length) { showLassoToast(emptyMsg); return; }
   const path = wizardState.crossCloupeMode === 'merged'
-    ? (expZSlice === 0 ? wizardState.cloupePathA : wizardState.cloupePathB)
+    ? wizardState.cloupePaths[expZSlice]
     : expCloupePath;
   const aIdxs = regionA.spots.map(i => expSpots[i].src_idx ?? i);
   const bIdxs = regionB.spots.map(i => expSpots[i].src_idx ?? i);
@@ -3253,14 +3593,12 @@ function downloadLassoCsv() {
 }
 
 function downloadLassoABCsv() {
-  if (!expLassoABSpotsA?.length || !expLassoABSpotsB?.length) { showLassoToast('draw a loop first'); return; }
-  const aIdxs = expLassoABSpotsA.map(i => expSpots[i].src_idx);
-  const bIdxs = expLassoABSpotsB.map(i => expSpots[i].src_idx);
-  _downloadCsvViaPost({
-    path: wizardState.cloupePathA, uni: aIdxs.join(','), loc: '',
-    path_b: wizardState.cloupePathB, uni_b: '', loc_b: bIdxs.join(','),
-    a_label: 'Capture_A', b_label: 'Capture_B',
-  }, 'kairns_Capture_B_vs_Capture_A.csv');
+  if (!expLassoChainSpotsBySlice.some(s => s?.length)) { showLassoToast('draw a loop first'); return; }
+  const labels = wizardState.cloupePaths.map((_, k) => `Slice_${k + 1}`);
+  _downloadCsvViaPost(
+    { sources: _lassoChainSources(), labels },
+    'kairns_slice_comparison.csv',
+    '/api/cloupe_gene_compare_multi_csv');
 }
 
 function downloadLassoZoneCsv() {
@@ -3380,10 +3718,10 @@ function _finishSessionRestore(saved) {
   const ex = saved.explore || {};
 
   const afterAlign = () => {
-    if (wizardState.crossCloupeMode === 'merged' && ex.zSlice === 1) {
-      expZSlice = 1;
+    if (wizardState.crossCloupeMode === 'merged' && ex.zSlice) {
+      expZSlice = ex.zSlice;
       const slider = document.getElementById('exp-zslice-slider');
-      if (slider) slider.value = 1;
+      if (slider) slider.value = ex.zSlice;
       _updateZSliceLabel();
       updateSpatialPanelImage();
     }
@@ -3409,6 +3747,7 @@ function _finishSessionRestore(saved) {
       lassoRegions[key].elecs = null;
     }
     expLassoABPoly = lasso.abPoly || null;
+    expLassoChainSpotsBySlice = [];
     computeLassoSelections();  // also renders projected canvas + lasso sidebar
 
     renderExpCanvas();
@@ -3561,6 +3900,77 @@ function drawLassoCompareChart(data, opts = {}) {
   // for both a numeric scale and a caption without them overlapping.
   ctx.fillStyle = '#444'; ctx.font = '8px system-ui'; ctx.textAlign = 'left';
   ctx.fillText(`mean UMI count / spot (max ${maxM.toFixed(1)})`, LABEL_W, N * rowH + 12);
+}
+
+// N-way counterpart of drawLassoCompareChart — used by the multi-capture
+// "Slice vs Slice" lasso mode, where a single lassoed region's expression is
+// shown across every aligned slice at once rather than one A/B pair. This is
+// genuinely different layout code, not a parameterization of the function
+// above: each gene's row divides into N side-by-side sub-bars (one per
+// slice, colored via sliceColorRgb() — the same identity used by the Step 1
+// slice cards, the Z slider, and Explore's spot dots) instead of two fixed
+// half-height bars, and there's no single "fold-change" column — that only
+// means something for a 2-series ratio; genes here are ranked by
+// coefficient of variation across all N slices instead (see
+// load_gene_expr_compare_multi), so a small legend takes the place of the
+// old per-row fold-change number.
+function drawLassoCompareChartMulti(data, opts = {}) {
+  const { canvasId = 'lasso-ab-gene-chart', statusId = 'lasso-ab-gene-status' } = opts;
+  const c      = document.getElementById(canvasId);
+  const status = document.getElementById(statusId);
+  const N = data.genes.length;
+  const nSeries = data.n.length;
+  if (!N) {
+    status.textContent = 'no genes vary across these slices';
+    c.getContext('2d').clearRect(0, 0, c.width, c.height);
+    return;
+  }
+  status.textContent = data.n.map((n, k) => `S${k + 1}: ${n}`).join(' · ') + ' spots';
+
+  const W = c.parentElement.clientWidth - 16 || 198;
+  const rowH = Math.max(18, nSeries * 5 + 8);
+  const LEGEND_H = 14;
+  const AXIS_H = 16;
+  c.width = W; c.height = N * rowH + LEGEND_H + AXIS_H;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#05050f'; ctx.fillRect(0, 0, W, c.height);
+
+  // Small legend row above the bars — N slice-colored swatches, since there's
+  // no per-row label distinguishing series the way aLabel/bLabel did for 2.
+  let lx = 4;
+  ctx.font = '8px system-ui'; ctx.textBaseline = 'middle';
+  for (let s = 0; s < nSeries; s++) {
+    ctx.fillStyle = `rgb(${sliceColorRgb(s)})`;
+    ctx.fillRect(lx, LEGEND_H / 2 - 3, 6, 6);
+    ctx.fillStyle = '#888'; ctx.textAlign = 'left';
+    const label = `S${s + 1}`;
+    ctx.fillText(label, lx + 9, LEGEND_H / 2);
+    lx += 9 + ctx.measureText(label).width + 8;
+  }
+  ctx.textBaseline = 'alphabetic';
+
+  const LABEL_W = 68;
+  const barW = W - LABEL_W - 4;
+  const maxM = Math.max(...data.means.flat(), 0.001);
+  const subH = (rowH - 4) / nSeries;
+
+  for (let i = 0; i < N; i++) {
+    const y = LEGEND_H + i * rowH;
+
+    ctx.fillStyle = '#666'; ctx.font = '10px system-ui'; ctx.textAlign = 'right';
+    const g = data.genes[i];
+    ctx.fillText(g.length > 10 ? g.slice(0, 10) : g, LABEL_W - 4, y + rowH / 2 + 3);
+
+    for (let s = 0; s < nSeries; s++) {
+      const v = data.means[i][s] || 0;
+      const frac = Math.min(v / maxM, 1);
+      ctx.fillStyle = `rgb(${sliceColorRgb(s)})`;
+      ctx.fillRect(LABEL_W, y + 2 + s * subH, Math.round(barW * frac), Math.max(1, subH - 1));
+    }
+  }
+
+  ctx.fillStyle = '#444'; ctx.font = '8px system-ui'; ctx.textAlign = 'left';
+  ctx.fillText(`mean UMI count / spot (max ${maxM.toFixed(1)})`, LABEL_W, N * rowH + LEGEND_H + 12);
 }
 
 function findNearestSpot(cx, cy, sdp, threshold) {

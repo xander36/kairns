@@ -64,6 +64,23 @@ body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; }
   --lasso-zoneA: #d55181;
   --lasso-zoneB: #008300;
 
+  /* multi-capture slice-identity categorical set (one color per aligned
+     tissue slice — Step 1's slice cards, the chain-alignment view, Explore
+     spot dots, and the "Slice vs Slice" grouped chart all key off this same
+     order) — validated via the dataviz skill's palette validator (adjacent-
+     pairs gate, same reasoning as --lasso-*: every dot/swatch always shows
+     alongside a direct "Slice N" label). Deliberately its own 5 hues, not
+     reused from --lasso-*/--mea/--spatial/--captureb, so a slice-identity
+     dot is never confusable with an unrelated categorical role. 5 slots is
+     the validated cap — order matters (it's the CVD-safety mechanism, not
+     cosmetic), so a 6th slice wraps rather than extending the set; see
+     sliceColor() in browser.js.  */
+  --slice-0: #c9563a;
+  --slice-1: #2f97c9;
+  --slice-2: #a3841a;
+  --slice-3: #6a5cd6;
+  --slice-4: #3a9e4a;
+
   /* shape — sharper and smaller than the generic 8-14px "SaaS card" radius
      this replaced; reads more like instrument-panel hardware. */
   --radius-sm: 4px;

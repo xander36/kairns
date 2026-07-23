@@ -35,6 +35,8 @@ from .cloupe_reader import (
     load_gene_expr_compare_merged as _cloupe_gene_compare_merged,
     export_gene_expr_csv as _cloupe_gene_compare_csv,
     export_gene_expr_csv_merged as _cloupe_gene_compare_csv_merged,
+    load_gene_expr_compare_multi as _cloupe_gene_compare_multi,
+    export_gene_expr_csv_multi as _cloupe_gene_compare_csv_multi,
 )
 from .tissue_mask import align_electrodes_to_spatial
 
@@ -532,6 +534,68 @@ def api_cloupe_gene_compare_csv():
                      headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 
+def _parse_gene_compare_sources(body: dict) -> list[tuple]:
+    """Shared by the two /api/cloupe_gene_compare_multi* routes below —
+    validates+resolves a POST body's {"sources": [{"path":..., "indices":
+    [...]}, ...]} into cloupe_reader's sources shape. Raises ValueError on
+    a malformed body (caught by each route the same way _parse_cloupe_entries
+    is caught by the chain-alignment routes)."""
+    raw = body.get("sources")
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("sources must be a non-empty array.")
+    sources = []
+    for item in raw:
+        if not isinstance(item, dict) or not item.get("path"):
+            raise ValueError("each source needs a 'path'.")
+        (path,) = _vp(item["path"])
+        indices = [int(i) for i in (item.get("indices") or [])]
+        sources.append((path, indices))
+    return sources
+
+
+@kairns.route("/api/cloupe_gene_compare_multi", methods=["POST"])
+def api_cloupe_gene_compare_multi():
+    """Multi-capture "Slice vs Slice" lasso comparison — one lassoed
+    region's gene expression shown across every aligned slice at once (see
+    cloupe_reader.load_gene_expr_compare_multi), rather than the single
+    pairwise A-vs-B ratio /api/cloupe_gene_compare's path_b variant gives.
+    POST-only — the source list is inherently variable-length, same
+    reasoning as the chain-alignment routes above.
+
+    Body: {"sources": [{"path": <cloupe root-relative>, "indices": [int, ...]}, ...], "n": 12}
+    """
+    body = request.get_json(silent=True) or {}
+    try:
+        sources = _parse_gene_compare_sources(body)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    top_n = int(body.get("n", 12))
+    return jsonify(_cloupe_gene_compare_multi(sources, top_n))
+
+
+@kairns.route("/api/cloupe_gene_compare_multi_csv", methods=["POST"])
+def api_cloupe_gene_compare_multi_csv():
+    """CSV counterpart of /api/cloupe_gene_compare_multi — every expressed
+    gene (not just the chart's top_n), one column per slice.
+
+    Body: {"sources": [...], "labels": [str, ...]} — same sources shape as
+    above; labels must be the same length as sources (falls back to
+    "Slice 1", "Slice 2", ... if omitted/mismatched)."""
+    body = request.get_json(silent=True) or {}
+    try:
+        sources = _parse_gene_compare_sources(body)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    raw_labels = body.get("labels")
+    if isinstance(raw_labels, list) and len(raw_labels) == len(sources):
+        labels = [_safe_label(str(lbl)) for lbl in raw_labels]
+    else:
+        labels = [f"Slice {i + 1}" for i in range(len(sources))]
+    csv_text = _cloupe_gene_compare_csv_multi(sources, labels)
+    return Response(csv_text, mimetype="text/csv",
+                     headers={"Content-Disposition": 'attachment; filename="kairns_slice_comparison.csv"'})
+
+
 @kairns.route("/api/cloupe_image")
 def api_cloupe_image():
     """The tissue reference photo associated with one cloupe file — used by
@@ -546,44 +610,70 @@ def api_cloupe_image():
     return jsonify({"image": str(img.relative_to(_DATA_ROOT))})
 
 
-@kairns.route("/api/cloupe_align_stream")
+def _parse_cloupe_entries(body: dict) -> list[dict]:
+    """Validate+resolve a POST body's {"entries": [...]} into browser.py's
+    chain-alignment entries shape ({"cloupe": Path, "img_path": Path,
+    "rotation": int, "flip_x": bool, "flip_y": bool}), anchor (index 0)
+    first. Raises ValueError on a malformed body — each route below catches
+    it the same way api_onboard handles browser.save_onboarding's
+    ValueError; _validate_abs's bare 404 still applies if a cloupe's paired
+    reference image can't be resolved."""
+    raw = body.get("entries")
+    if not isinstance(raw, list) or len(raw) < 2:
+        raise ValueError("entries must be an array of at least 2 capture entries.")
+    entries = []
+    for item in raw:
+        if not isinstance(item, dict) or not item.get("path"):
+            raise ValueError("each entry needs a 'path'.")
+        (cloupe_path,) = _vp(item["path"])
+        img_path = _validate_abs(_b.find_cloupe_image(cloupe_path, _DATA_ROOT))
+        entries.append({
+            "cloupe": cloupe_path, "img_path": img_path,
+            "rotation": _rotation_val(item.get("rotation")),
+            "flip_x": bool(item.get("flip_x")),
+            "flip_y": bool(item.get("flip_y")),
+        })
+    return entries
+
+
+@kairns.route("/api/cloupe_align_stream", methods=["POST"])
 def api_cloupe_align_stream():
-    """NDJSON step stream for the two-capture footprint-alignment pipeline
+    """NDJSON step stream for the multi-capture footprint-alignment pipeline
     (see browser.serve_cloupe_align_stream) — extracts a tissue-mask footprint
-    from each capture's own Spatial reference photo and finds the transform
-    registering capture B onto capture A."""
-    cloupe_a, cloupe_b = _vp(request.args.get("a", ""), request.args.get("b", ""))
-    img_a = _validate_abs(_b.find_cloupe_image(cloupe_a, _DATA_ROOT))
-    img_b = _validate_abs(_b.find_cloupe_image(cloupe_b, _DATA_ROOT))
-    gen = _b.serve_cloupe_align_stream(
-        img_a, img_b,
-        _rotation_arg("a_rotation"), _flip_arg("a_flip_x"), _flip_arg("a_flip_y"),
-        _rotation_arg("b_rotation"), _flip_arg("b_flip_x"), _flip_arg("b_flip_y"),
-    )
+    from each capture's own Spatial reference photo and chain-registers each
+    one onto the previous, anchor (index 0) first.
+
+    POST body (not GET query params — a variable-length ordered list of
+    captures doesn't fit cleanly into query-string params): {"entries":
+    [{"path": <cloupe root-relative>, "rotation": int, "flip_x": bool,
+    "flip_y": bool}, ...]} — at least 2 entries, in anatomical sequence."""
+    try:
+        entries = _parse_cloupe_entries(request.get_json(silent=True) or {})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    gen = _b.serve_cloupe_align_stream(entries)
     return Response(stream_with_context(gen), mimetype="application/x-ndjson")
 
 
-@kairns.route("/api/cloupe_merge_spots")
+@kairns.route("/api/cloupe_merge_spots", methods=["POST"])
 def api_cloupe_merge_spots():
-    """Both captures' spots combined into capture A's pixel space, using a
-    cached alignment from api_cloupe_align_stream if available (recomputed
-    otherwise)."""
-    cloupe_a, cloupe_b = _vp(request.args.get("a", ""), request.args.get("b", ""))
-    img_a = _validate_abs(_b.find_cloupe_image(cloupe_a, _DATA_ROOT))
-    img_b = _validate_abs(_b.find_cloupe_image(cloupe_b, _DATA_ROOT))
-    # merged_cloupe_spots() returns img_a_path/img_b_path relative to whatever
-    # root is passed in — pass _DATA_ROOT explicitly (not kairns/, the
-    # module-level default) or those paths come back with a spurious "data/"
-    # prefix, and every later request that reuses them (e.g.
-    # /pipeline_stream?spatial=...) 404s. Passing it explicitly, rather than
-    # mutating browser.ROOT and restoring it, is deliberate: that mutate/
-    # restore pattern is what caused this exact bug the first time.
-    result = _b.merged_cloupe_spots(
-        cloupe_a, cloupe_b, img_a, img_b,
-        _rotation_arg("a_rotation"), _flip_arg("a_flip_x"), _flip_arg("a_flip_y"),
-        _rotation_arg("b_rotation"), _flip_arg("b_flip_x"), _flip_arg("b_flip_y"),
-        root=_DATA_ROOT,
-    )
+    """Every capture's spots combined into the anchor's (entries[0]) pixel
+    space, using a cached alignment from api_cloupe_align_stream if
+    available (recomputed otherwise).
+
+    Body: same shape as /api/cloupe_align_stream. merged_cloupe_spots()
+    returns paths relative to whatever root is passed in — pass _DATA_ROOT
+    explicitly (not kairns/, the module-level default) or those paths come
+    back with a spurious "data/" prefix, and every later request that
+    reuses them (e.g. /pipeline_stream?spatial=...) 404s. Passing it
+    explicitly, rather than mutating browser.ROOT and restoring it, is
+    deliberate: that mutate/restore pattern is what caused this exact bug
+    the first time."""
+    try:
+        entries = _parse_cloupe_entries(request.get_json(silent=True) or {})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    result = _b.merged_cloupe_spots(entries, root=_DATA_ROOT)
     return jsonify(result)
 
 
@@ -613,12 +703,36 @@ def api_onboard():
     mea_image     = body.get("mea_image") or None
     spatial_image = body.get("spatial_image") or None
     cloupe_images = body.get("cloupe_images") or {}
+    cloupe_order  = body.get("cloupe_order") or []
     if not isinstance(cloupe_images, dict):
         return jsonify({"error": "cloupe_images must be an object."}), 400
+    if not isinstance(cloupe_order, list):
+        return jsonify({"error": "cloupe_order must be an array."}), 400
     try:
-        _b.save_onboarding(_DATA_ROOT, exp_name, mea_image, spatial_image, cloupe_images)
+        _b.save_onboarding(_DATA_ROOT, exp_name, mea_image, spatial_image, cloupe_images, cloupe_order)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
     updated = next((e for e in _b.onboarding_status(_DATA_ROOT) if e["name"] == exp_name), None)
     return jsonify(updated)
+
+
+@kairns.route("/api/cloupe_order", methods=["POST"])
+def api_cloupe_order():
+    """Update just an already-onboarded experiment's confirmed slice order —
+    used by the wizard's Step 1 slice-card reorder controls, which (unlike
+    onboard.html) don't have the full mea_image/spatial_image/cloupe_images
+    payload on hand to safely call /api/onboard directly."""
+    body = request.get_json(silent=True) or {}
+    exp_name = (body.get("experiment") or "").strip()
+    if not exp_name or not _EXP_NAME_RE.match(exp_name):
+        return jsonify({"error": "Invalid experiment name."}), 400
+    exp_dir = _DATA_ROOT / exp_name
+    if not exp_dir.is_dir():
+        return jsonify({"error": "No such experiment."}), 404
+
+    cloupe_order = body.get("cloupe_order") or []
+    if not isinstance(cloupe_order, list):
+        return jsonify({"error": "cloupe_order must be an array."}), 400
+    _b.set_cloupe_order(_DATA_ROOT, exp_name, cloupe_order)
+    return jsonify({"ok": True})

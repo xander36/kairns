@@ -37,6 +37,8 @@ select{
   padding:8px 12px;color:var(--text);font-size:13px;outline:none;
 }
 select:disabled{opacity:.5}
+.slice-pos-select{width:auto;display:inline-block;margin-left:8px;padding:2px 6px;font-size:11px}
+.slice-num{color:var(--text)}
 .none-note{font-size:12px;color:var(--muted);font-style:italic;padding:8px 0}
 .data-files{font-size:11px;color:var(--muted);margin-bottom:6px;word-break:break-all;font-family:var(--font-mono)}
 .data-files strong{color:var(--text);font-weight:600}
@@ -123,7 +125,7 @@ function _buildPicker(candidates, ambiguous, current) {
   return { select: sel, preview };
 }
 
-async function saveOne(exp, meaSel, spSel, cloupeSels, statusEl, btn) {
+async function saveOne(exp, meaSel, spSel, cloupeSels, cloupeOrder, statusEl, btn) {
   btn.disabled = true;
   statusEl.textContent = 'Saving…';
   statusEl.className = 'save-status';
@@ -140,6 +142,7 @@ async function saveOne(exp, meaSel, spSel, cloupeSels, statusEl, btn) {
         mea_image: meaSel ? (meaSel.value || null) : null,
         spatial_image: spSel ? (spSel.value || null) : null,
         cloupe_images: cloupeImages,
+        cloupe_order: cloupeOrder || [],
       }),
     });
     const data = await resp.json();
@@ -190,16 +193,57 @@ function renderCards(experiments) {
       fieldsRow.appendChild(field);
     }
 
-    let cloupeSels = null;
+    let cloupeSels = null, cloupeOrder = null;
     if (exp.cloupes.length > 1) {
-      // Two-capture experiment — each .cloupe is a physically distinct
-      // capture photograph, so every one needs its own confirmed pairing
-      // rather than a single shared "Spatial reference photo".
+      // Multi-capture experiment — each .cloupe is a physically distinct
+      // capture photograph (e.g. an adjacent tissue slice), so every one
+      // needs its own confirmed pairing rather than a single shared
+      // "Spatial reference photo", plus a confirmed anatomical sequence
+      // (mirrors browser.py's ordered_cloupes(): a saved order wins only
+      // if it's a valid permutation of the current cloupe set, else fall
+      // back to discovery order).
       cloupeSels = new Map();
+      const savedOrder = exp.manifest.cloupe_order || [];
+      const validOrder = savedOrder.length === exp.cloupes.length &&
+        new Set(savedOrder).size === exp.cloupes.length &&
+        savedOrder.every(p => exp.cloupes.includes(p));
+      cloupeOrder = validOrder ? savedOrder.slice() : exp.cloupes.slice();
+
+      const cloupeFields = new Map();  // cloupePath -> field element
+      const posSelects   = new Map();  // cloupePath -> position <select>
+
+      // Renumber + re-append every field in current cloupeOrder sequence —
+      // appendChild on an already-attached node moves it, so this reorders
+      // the DOM without rebuilding pickers (keeps chosen values/previews).
+      function renumber() {
+        cloupeOrder.forEach((path, i) => {
+          posSelects.get(path).value = String(i);
+          cloupeFields.get(path).querySelector('.slice-num').textContent = `Slice ${i + 1}`;
+          fieldsRow.appendChild(cloupeFields.get(path));
+        });
+      }
+
       exp.cloupes.forEach(cloupePath => {
         const field = document.createElement('div');
         field.className = 'field';
-        field.innerHTML = `<label>Spatial photo — ${_filename(cloupePath)}</label>`;
+        const label = document.createElement('label');
+        label.innerHTML = `<span class="slice-num"></span> — ${_filename(cloupePath)}`;
+        const posSel = document.createElement('select');
+        posSel.className = 'slice-pos-select';
+        exp.cloupes.forEach((_, i) => {
+          const opt = document.createElement('option');
+          opt.value = String(i); opt.textContent = `Position ${i + 1}`;
+          posSel.appendChild(opt);
+        });
+        posSel.addEventListener('change', () => {
+          const newPos = parseInt(posSel.value, 10);
+          cloupeOrder.splice(cloupeOrder.indexOf(cloupePath), 1);
+          cloupeOrder.splice(newPos, 0, cloupePath);
+          renumber();
+        });
+        label.appendChild(posSel);
+        field.appendChild(label);
+
         if (exp.spatial.length) {
           const picker = _buildPicker(exp.spatial, exp.ambiguous, exp.manifest.cloupe_images[cloupePath]);
           cloupeSels.set(cloupePath, picker.select);
@@ -208,8 +252,10 @@ function renderCards(experiments) {
         } else {
           field.innerHTML += '<div class="none-note">No candidate photo found for this experiment’s Spatial data.</div>';
         }
-        fieldsRow.appendChild(field);
+        cloupeFields.set(cloupePath, field);
+        posSelects.set(cloupePath, posSel);
       });
+      renumber();
     } else if (exp.cloupes.length) {
       const field = document.createElement('div');
       field.className = 'field';
@@ -241,7 +287,7 @@ function renderCards(experiments) {
       btn.className = 'btn'; btn.textContent = 'Save';
       const statusEl = document.createElement('span');
       statusEl.className = 'save-status';
-      btn.addEventListener('click', () => saveOne(exp, meaSel, spSel, cloupeSels, statusEl, btn));
+      btn.addEventListener('click', () => saveOne(exp, meaSel, spSel, cloupeSels, cloupeOrder, statusEl, btn));
       row.appendChild(btn); row.appendChild(statusEl);
       card.appendChild(row);
     }

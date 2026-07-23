@@ -102,12 +102,16 @@ input[type=range] { accent-color: var(--accent); cursor: pointer; }
   display: grid; grid-template-columns: 1fr; gap: 20px;
   width: 100%; max-width: 640px;
 }
-.select-photos.mea-visible,
-.select-photos.captureb-visible {
+.select-photos.mea-visible:not(.captureb-visible) {
   grid-template-columns: 1fr 1fr; max-width: 1100px;
 }
-.select-photos.mea-visible.captureb-visible {
-  grid-template-columns: 1fr 1fr 1fr; max-width: 1500px;
+/* captureb-visible means "one or more extra slice cards are present" (not
+   just a fixed second capture) — auto-fit so the grid scales cleanly from
+   2 cards up to however many slices this experiment has, wrapping into
+   additional rows rather than needing a hardcoded column count per N. */
+.select-photos.captureb-visible {
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  max-width: 1800px;
 }
 /* MEA / Capture B cards hidden until toggled */
 .select-photo-card.mea-card, .select-photo-card.captureb-card { display: none; }
@@ -136,7 +140,19 @@ input[type=range] { accent-color: var(--accent); cursor: pointer; }
 .select-img { max-width: 100%; max-height: 50vh; object-fit: contain; display: block; transition: transform 0.1s; }
 .flip-controls { display: flex; gap: 16px; min-height: 1.4em; align-items: center; }
 .flip-controls label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
-.img-select:disabled { opacity: 0.65; cursor: default; }
+.slice-pos-select {
+  width: auto; display: inline-block; margin-left: 4px; padding: 2px 6px; font-size: 0.72rem;
+}
+/* Disabled means "onboarding already picked this, nothing to choose" — style
+   it as a plain read-only label, not a grayed-out-but-still-obviously-a-
+   dropdown control (native disabled <select> chrome, incl. the dropdown
+   arrow, still renders even when non-interactive; appearance:none strips it). */
+.img-select:disabled {
+  opacity: 1; cursor: default;
+  appearance: none; -webkit-appearance: none; -moz-appearance: none;
+  background: transparent; border: none; padding: 4px 0;
+  color: var(--text-dim); font-size: 0.78rem;
+}
 /* MEA edge-sharpening pen tool — canvas sits exactly over the <img> via a
    shrink-wrapped relative stage, so pointer coords map 1:1 to image pixels
    with no transform math (see toggleMeaEditPen for why flip preview is
@@ -255,9 +271,19 @@ input[type=range] { accent-color: var(--accent); cursor: pointer; }
 .cloupe-align-status { font-size: 0.78rem; color: var(--text-dim); min-height: 1.2em; text-align: center; margin-top: 12px; }
 .cloupe-align-status.ok  { color: var(--success); }
 .cloupe-align-status.err { color: var(--error); }
-/* Capture A/B accent colors, matching the Z slider and "A vs B" lasso mode elsewhere */
-#cloupe-align-a-col .pipe-col-header { color: var(--spatial); border-color: var(--spatial); }
-#cloupe-align-b-col .pipe-col-header { color: var(--captureb); border-color: var(--captureb); }
+.cloupe-align-intro { max-width: 900px; margin: 0 auto 12px; text-align: center; font-size: 0.72rem; color: var(--muted); line-height: 1.5; }
+/* One block per adjacent pair in the chain (built dynamically by
+   startCloupeAlign() in browser.js) — a visual divider between pairs when
+   there's more than one. */
+.cloupe-pair-block { margin-bottom: 24px; padding-bottom: 20px; border-bottom: 1px solid var(--line-soft); }
+.cloupe-pair-block:last-child { border-bottom: none; margin-bottom: 0; padding-bottom: 0; }
+.cloupe-pair-label { text-align: center; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-dim); margin-bottom: 8px; }
+/* Slice-identity accent — reused across Step 1's slice cards, the chain-
+   alignment pair columns, and (Stage 6) the lasso legend/chart: the element
+   sets --slice-accent inline (e.g. var(--slice-2)) to whichever slice-color
+   token that instance represents, see sliceColor() in browser.js. */
+.slice-accent { color: var(--slice-accent); }
+.pipe-col-header.slice-accent { border-color: var(--slice-accent); }
 
 /* ── review step (Step 1.5) ── */
 .review-photos {
@@ -431,12 +457,8 @@ input[type=range] { accent-color: var(--accent); cursor: pointer; }
 .lasso-compare-legend i { display: inline-block; width: 10px; height: 6px; border-radius: 1px; }
 .lasso-compare-legend i.uni { background: rgba(57,135,229,0.55); }
 .lasso-compare-legend i.loc { background: rgba(201,133,0,0.85); }
-/* ab-a/ab-b intentionally reuse the Spatial/Capture B modality accents (not
-   the lasso-ab categorical token) — "A"/"B" here mean Capture A / Capture B,
-   matching the same orange/purple identity used everywhere else in the app
-   for those two captures, not a 3rd unrelated hue. */
-.lasso-compare-legend i.ab-a { background: rgba(255,160,40,0.55); }
-.lasso-compare-legend i.ab-b { background: rgba(180,140,240,0.85); }
+/* "Slice vs Slice" legend swatches are per-slice (any N), set inline via
+   sliceColorRgb() in renderLassoSidebar() rather than fixed classes here. */
 .lasso-compare-legend i.zone-a { background: rgba(213,81,129,0.55); }
 .lasso-compare-legend i.zone-b { background: rgba(0,131,0,0.85); }
 #lasso-clip-warning {

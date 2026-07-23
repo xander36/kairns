@@ -64,6 +64,7 @@ from pathlib import Path
 from .tissue_mask import (
     get_animation_data, compute_pipeline_photos, compute_mask,
     _find_alignment, _find_alignment_gpa, manual_alignment_from_canvas,
+    mat_off_from_alignment, compose_similarity,
 )
 from .mea_reader import find_brw_files
 from .cloupe_reader import (
@@ -231,15 +232,21 @@ def _manifest_path(exp_dir: Path) -> Path:
 def _load_manifest(exp_dir: Path) -> dict:
     """{"mea_image": <root-relative str or None>, "spatial_image": ...,
     "cloupe_images": {<cloupe root-relative path>: <image root-relative
-    path>, ...}} — always all three keys present, defaulting to
-    None/None/{} if the file is missing or unparseable (e.g. hand-edited
-    into garbage; treated as "not onboarded" rather than a hard error).
+    path>, ...}, "cloupe_order": [<cloupe root-relative path>, ...]} —
+    always all four keys present, defaulting to None/None/{}/[] if the file
+    is missing or unparseable (e.g. hand-edited into garbage; treated as
+    "not onboarded" rather than a hard error).
 
     "spatial_image" is the single reference photo for the common case of
     zero or one .cloupe file. "cloupe_images" is only used for experiments
-    with more than one .cloupe (the two-capture case) — each capture is a
+    with more than one .cloupe (the multi-capture case) — each capture is a
     physically distinct photograph, so a single spatial_image can't cover
-    both; every cloupe needs its own confirmed pairing (see _is_onboarded)."""
+    all of them; every cloupe needs its own confirmed pairing (see
+    _is_onboarded). "cloupe_order" is the human-confirmed anatomical
+    sequence of those captures (e.g. adjacent tissue slices) — an empty list
+    means "not yet confirmed, fall back to discovery order" (see
+    ordered_cloupes()); it's deliberately not required for _is_onboarded,
+    so existing single/two-capture experiments never need re-onboarding."""
     p = _manifest_path(exp_dir)
     if p.exists():
         try:
@@ -248,23 +255,70 @@ def _load_manifest(exp_dir: Path) -> dict:
                 "mea_image": data.get("mea_image"),
                 "spatial_image": data.get("spatial_image"),
                 "cloupe_images": data.get("cloupe_images") or {},
+                "cloupe_order": data.get("cloupe_order") or [],
             }
         except (json.JSONDecodeError, OSError):
             pass
-    return {"mea_image": None, "spatial_image": None, "cloupe_images": {}}
+    return {"mea_image": None, "spatial_image": None, "cloupe_images": {}, "cloupe_order": []}
+
+
+def ordered_cloupes(exp: dict, manifest: dict) -> list[str]:
+    """The experiment's cloupe list in confirmed anatomical sequence.
+
+    manifest["cloupe_order"] wins when it's a valid permutation of
+    exp["cloupes"] (same set, no dupes/missing); otherwise falls back to
+    exp["cloupes"]'s own (filesystem-discovery) order — covers both "never
+    confirmed an order" and a stale order left over after cloupe files were
+    added/removed since it was last saved."""
+    order = manifest.get("cloupe_order") or []
+    if order and set(order) == set(exp["cloupes"]) and len(order) == len(exp["cloupes"]):
+        return order
+    return list(exp["cloupes"])
+
+
+def set_cloupe_order(root: Path, exp_name: str, cloupe_order: list[str]) -> None:
+    """Update just the confirmed anatomical slice order for an already-
+    onboarded experiment, leaving mea_image/spatial_image/cloupe_images
+    untouched — lets the wizard's Step 1 slice cards (browser.js) fix
+    ordering in place without needing to resupply the full onboarding
+    payload the way onboard.html's save_onboarding() call does.
+
+    Silently no-ops (rather than raising) if cloupe_order isn't a valid
+    permutation of the experiment's current cloupe_images keys — same
+    "stale, not malformed" treatment as save_onboarding()'s cloupe_order
+    handling."""
+    exp_dir = (root / exp_name).resolve()
+    manifest = _load_manifest(exp_dir)
+    valid_order = (
+        cloupe_order
+        if cloupe_order
+        and set(cloupe_order) == set(manifest["cloupe_images"])
+        and len(cloupe_order) == len(manifest["cloupe_images"])
+        else []
+    )
+    manifest["cloupe_order"] = valid_order
+    _manifest_path(exp_dir).write_text(json.dumps(manifest))
 
 
 def save_onboarding(root: Path, exp_name: str, mea_image: str | None, spatial_image: str | None,
-                     cloupe_images: dict[str, str] | None = None) -> None:
-    """Persist the human-confirmed MEA/Spatial reference photo choice for one
-    experiment. mea_image/spatial_image/cloupe_images values are root-relative
-    paths, matching find_experiments()'s candidate lists (and every other
-    path field in this API) — each non-null one must resolve to a real file
-    that's a descendant of this specific experiment's directory (same
-    boundary check as routes._validate_path). The caller (routes.api_onboard)
-    also constrains these to that experiment's own discovered candidates
-    before calling this, but this is the last line of defense against a
-    malformed request writing an unrelated path into the manifest."""
+                     cloupe_images: dict[str, str] | None = None,
+                     cloupe_order: list[str] | None = None) -> None:
+    """Persist the human-confirmed MEA/Spatial reference photo choice (and,
+    for multi-capture experiments, the confirmed anatomical slice order) for
+    one experiment. mea_image/spatial_image/cloupe_images values are
+    root-relative paths, matching find_experiments()'s candidate lists (and
+    every other path field in this API) — each non-null one must resolve to
+    a real file that's a descendant of this specific experiment's directory
+    (same boundary check as routes._validate_path). The caller
+    (routes.api_onboard) also constrains these to that experiment's own
+    discovered candidates before calling this, but this is the last line of
+    defense against a malformed request writing an unrelated path into the
+    manifest.
+
+    cloupe_order, if given, must be a permutation of cloupe_images' keys —
+    anything else is silently ignored (falls back to discovery order via
+    ordered_cloupes()) rather than raising, since an order that doesn't
+    match the current cloupe set just means it's stale, not malformed."""
     exp_dir = (root / exp_name).resolve()
     cloupe_images = cloupe_images or {}
 
@@ -281,8 +335,15 @@ def save_onboarding(root: Path, exp_name: str, mea_image: str | None, spatial_im
         if img_rel is not None:
             _check(img_rel)
 
+    valid_order = (
+        cloupe_order
+        if cloupe_order and set(cloupe_order) == set(cloupe_images) and len(cloupe_order) == len(cloupe_images)
+        else []
+    )
+
     _manifest_path(exp_dir).write_text(json.dumps({
-        "mea_image": mea_image, "spatial_image": spatial_image, "cloupe_images": cloupe_images,
+        "mea_image": mea_image, "spatial_image": spatial_image,
+        "cloupe_images": cloupe_images, "cloupe_order": valid_order,
     }))
 
 
@@ -323,9 +384,11 @@ def _is_onboarded(exp: dict, manifest: dict) -> bool:
     has a confirmed, still-existing reference photo:
     - mea_image required iff any .brw files exist.
     - with 0 or 1 .cloupe, spatial_image is required.
-    - with 2+ .cloupe (two-capture), every cloupe needs its own entry in
-      cloupe_images — one shared spatial_image can't cover two distinct
-      capture photographs.
+    - with 2+ .cloupe (multi-capture), every cloupe needs its own entry in
+      cloupe_images — one shared spatial_image can't cover multiple distinct
+      capture photographs. Slice order (cloupe_order) is deliberately not
+      required here — an unconfirmed order just falls back to discovery
+      order (see ordered_cloupes()), it doesn't block onboarding.
     (An experiment with neither brw nor cloupe is a degenerate case — stray
     images only — and trivially onboards.)"""
     if exp["brw"] and not manifest["mea_image"]:
@@ -358,11 +421,13 @@ def find_onboarded_experiments(root: Path | None = None) -> list[dict]:
     "cloupes" pass through unchanged: which .brw slice or capture to use
     remains a live, per-run choice, not something onboarding decides.
 
-    For a two-capture experiment, "spatial_image" is set to the first
-    capture's onboarded photo (find_cloupe_image() resolves each capture's
-    own image from the manifest's cloupe_images once the wizard's
-    two-capture flow is active — see routes.py) — it's just the sensible
-    single default to show before that flow kicks in."""
+    For a multi-capture experiment, "spatial_image" is set to the anchor
+    (first, per ordered_cloupes()) capture's onboarded photo and "cloupes"
+    is replaced with that confirmed order (find_cloupe_image() resolves
+    each capture's own image from the manifest's cloupe_images once the
+    wizard's multi-capture flow is active — see routes.py) — the anchor
+    photo is just the sensible single default to show before that flow
+    kicks in."""
     root = root or ROOT
     out = []
     for exp in find_experiments(root):
@@ -373,6 +438,7 @@ def find_onboarded_experiments(root: Path | None = None) -> list[dict]:
         del exp["mea"], exp["spatial"], exp["ambiguous"]
         exp["mea_image"] = manifest["mea_image"]
         if len(exp["cloupes"]) > 1:
+            exp["cloupes"] = ordered_cloupes(exp, manifest)
             exp["spatial_image"] = manifest["cloupe_images"].get(exp["cloupes"][0])
         else:
             exp["spatial_image"] = manifest["spatial_image"]
@@ -808,209 +874,238 @@ def serve_pipeline_data_stream(mea_path: Path | None, spatial_path: Path,
         yield json.dumps({"type": "error", "message": str(e)}) + "\n"
 
 
-# ── Two-capture (cloupe × cloupe) footprint alignment ─────────────────────────
+# ── Multi-capture (cloupe × cloupe chain) footprint alignment ─────────────────
 #
-# An experiment with two .cloupe files (two independent Space Ranger runs over
-# the same or related tissue) has two unrelated spot pixel-coordinate spaces.
-# This registers capture B's tissue-mask footprint onto capture A's — both
-# masks extracted with the same color-detection method as the existing
+# An experiment with N .cloupe files (independent Space Ranger runs over
+# anatomically adjacent tissue slices, in a user-confirmed sequence — see
+# ordered_cloupes()) has N unrelated spot pixel-coordinate spaces. This
+# chain-aligns each capture's tissue-mask footprint onto the previous one's —
+# every mask extracted with the same color-detection method as the existing
 # Spatial↔MEA pipeline's "spatial" side — via generalized Procrustes shape
 # matching (no containment assumption, unlike the MEA→Spatial "snug" search:
-# two Visium captures are comparable in size, not one nested in the other).
-# Confirming the result re-expresses capture B's spots in capture A's pixel
-# space, so the rest of the wizard (including MEA alignment) treats the
-# merged result exactly like a single Spatial image/spot set.
+# two Visium captures are comparable in size, not one nested in the other),
+# then composes each pairwise transform into capture 0's (the anchor's)
+# frame via compose_similarity. Confirming the result re-expresses every
+# capture's spots in the anchor's pixel space, so the rest of the wizard
+# (including MEA alignment) treats the merged result exactly like a single
+# Spatial image/spot set.
+#
+# Note this is chain-pairwise, not a literal joint N-way Procrustes fit:
+# each pair is registered independently and composed, so alignment error
+# can compound down a long chain — each pair's own "fit" score (below) is
+# reported individually rather than collapsed into one number, so where a
+# chain degrades stays visible rather than hidden in an average.
 
 _cloupe_align_cache: dict[tuple, dict] = {}
 
 
-def _cloupe_align_cache_key(img_a_path: Path, img_b_path: Path,
-                             a_rotation: int = 0, a_flip_x: bool = False, a_flip_y: bool = False,
-                             b_rotation: int = 0, b_flip_x: bool = False, b_flip_y: bool = False) -> tuple:
-    return (
-        str(img_a_path.resolve()), int(a_rotation), bool(a_flip_x), bool(a_flip_y),
-        str(img_b_path.resolve()), int(b_rotation), bool(b_flip_x), bool(b_flip_y),
+def _cloupe_align_cache_key(entries: list[dict]) -> tuple:
+    """entries: ordered list of {"img_path": Path, "rotation": int,
+    "flip_x": bool, "flip_y": bool}, anchor (capture 0) first. Order-
+    sensitive by design — reordering slices changes which pairs are
+    adjacent, so it must invalidate any cached chain result."""
+    return tuple(
+        (str(e["img_path"].resolve()), int(e["rotation"]), bool(e["flip_x"]), bool(e["flip_y"]))
+        for e in entries
     )
 
 
-def serve_cloupe_align_stream(img_a_path: Path, img_b_path: Path,
-                               a_rotation: int = 0, a_flip_x: bool = False, a_flip_y: bool = False,
-                               b_rotation: int = 0, b_flip_x: bool = False, b_flip_y: bool = False):
-    """Yield NDJSON lines for the two-capture footprint-alignment pipeline.
+def serve_cloupe_align_stream(entries: list[dict]):
+    """Yield NDJSON lines for the chain footprint-alignment pipeline across
+    N ordered captures (entries[0] is the anchor, never itself warped).
 
-    Mirrors serve_pipeline_data_stream's step-by-step shape, but both sides
-    use image_type="spatial" (color detection) since both are Spatial
-    reference photos, and the only alignment method offered is GPA.
+    Mirrors serve_pipeline_data_stream's step-by-step shape for each
+    capture's own mask-extraction steps (every entry uses
+    image_type="spatial" color detection, since all are Spatial reference
+    photos), then reports one "pair_result" per adjacent pair (k-1, k) —
+    its own mask images, alignment animation, and fit score — as the chain
+    is registered pairwise and composed into the anchor's frame.
 
-    a_rotation/a_flip_x/a_flip_y/b_rotation/b_flip_x/b_flip_y: session-only
-    rotation + reflections applied before mask extraction, same as the
-    MEA↔Spatial pipeline's rotate/flip controls — independent captures can
-    be scanned in different orientations.
+    entries: ordered list of {"img_path": Path, "rotation": int,
+    "flip_x": bool, "flip_y": bool} — rotation/flip applied per-entry before
+    mask extraction (independent captures can be scanned in different
+    orientations), same as the old two-capture a_rotation/b_rotation controls.
     """
     try:
-        img_a = _load_flipped(img_a_path, a_rotation, a_flip_x, a_flip_y).convert("RGB")
-        steps_a, mask_a = compute_pipeline_photos(img_a, image_type="spatial")
-        for i, (label, im) in enumerate(steps_a):
+        imgs, masks, mask_step_imgs = [], [], []
+        for k, e in enumerate(entries):
+            img = _load_flipped(e["img_path"], e["rotation"], e["flip_x"], e["flip_y"]).convert("RGB")
+            steps, mask = compute_pipeline_photos(img, image_type="spatial")
+            for i, (label, im) in enumerate(steps):
+                yield json.dumps({
+                    "type": "step", "side": k, "label": label,
+                    "image": _step_b64(im), "index": i, "total": len(steps),
+                }) + "\n"
+            yield json.dumps({"type": "side_done", "side": k}) + "\n"
+            imgs.append(img)
+            masks.append(mask > 0.5)
+            mask_step_imgs.append(_step_b64(steps[-1][1]))
+
+        mats, offs, pairwise_aligns = [np.eye(2)], [np.zeros(2)], []
+        for k in range(1, len(entries)):
+            # k is the domain (moving) side, k-1 the target — matches
+            # get_animation_data's (mea=domain, spatial=target) animation
+            # roles, so passing k in the "mea" slot below animates it
+            # turning/scaling onto k-1 exactly as the alignment describes.
+            align_k = _find_alignment_gpa(masks[k], masks[k - 1])
+            pairwise_aligns.append(align_k)
+            mat_k, off_k = mat_off_from_alignment(align_k, masks[k], masks[k - 1])
+            mat_chain, off_chain = compose_similarity(mat_k, off_k, mats[k - 1], offs[k - 1])
+            mats.append(mat_chain)
+            offs.append(off_chain)
+
+            _, _, cur_photo, prev_photo, anims = get_animation_data(
+                imgs[k], imgs[k - 1], mea_mask=masks[k], spatial_mask=masks[k - 1],
+                alignments={"gpa": align_k},
+            )
             yield json.dumps({
-                "type": "step", "side": "a", "label": label,
-                "image": _step_b64(im), "index": i, "total": len(steps_a),
+                "type": "pair_result", "pair": [k - 1, k],
+                "mask_imgs": [mask_step_imgs[k - 1], mask_step_imgs[k]],
+                "photos":    [_rgba_b64(prev_photo), _rgba_b64(cur_photo)],
+                "alignment": anims["gpa"],
+                "fit":       round(float(align_k[4]), 3),
             }) + "\n"
-        yield json.dumps({"type": "side_done", "side": "a"}) + "\n"
 
-        img_b = _load_flipped(img_b_path, b_rotation, b_flip_x, b_flip_y).convert("RGB")
-        steps_b, mask_b = compute_pipeline_photos(img_b, image_type="spatial")
-        for i, (label, im) in enumerate(steps_b):
-            yield json.dumps({
-                "type": "step", "side": "b", "label": label,
-                "image": _step_b64(im), "index": i, "total": len(steps_b),
-            }) + "\n"
-        yield json.dumps({"type": "side_done", "side": "b"}) + "\n"
-
-        mask_a_bool = mask_a > 0.5
-        mask_b_bool = mask_b > 0.5
-
-        # B is the domain that warps onto A (the fixed target) — matches
-        # get_animation_data's (mea=domain, spatial=target) animation roles,
-        # so passing B in the "mea" slot below animates it turning/scaling
-        # onto A exactly as the alignment transform below describes.
-        align = _find_alignment_gpa(mask_b_bool, mask_a_bool)
-
-        _, _, b_photo, a_photo, anims = get_animation_data(
-            img_b, img_a, mea_mask=mask_b_bool, spatial_mask=mask_a_bool,
-            alignments={"gpa": align},
-        )
-
-        _cache_put(_cloupe_align_cache, _cloupe_align_cache_key(
-            img_a_path, img_b_path, a_rotation, a_flip_x, a_flip_y, b_rotation, b_flip_x, b_flip_y
-        ), {
-            "mask_a": mask_a_bool, "mask_b": mask_b_bool, "alignment": align,
+        _cache_put(_cloupe_align_cache, _cloupe_align_cache_key(entries), {
+            "masks": masks, "mats": mats, "offs": offs,
+            "pairwise_fits": [a[4] for a in pairwise_aligns],
         })
-
-        yield json.dumps({
-            "type": "final",
-            "a_mask_img": _step_b64(steps_a[-1][1]),
-            "b_mask_img": _step_b64(steps_b[-1][1]),
-            "a_photo":    _rgba_b64(a_photo),
-            "b_photo":    _rgba_b64(b_photo),
-            "alignment":  anims["gpa"],
-        }) + "\n"
     except Exception as e:
         yield json.dumps({"type": "error", "message": str(e)}) + "\n"
 
 
-def _cloupe_align_transform(img_a_path: Path, img_b_path: Path,
-                             a_rotation: int = 0, a_flip_x: bool = False, a_flip_y: bool = False,
-                             b_rotation: int = 0, b_flip_x: bool = False, b_flip_y: bool = False):
-    """(mat, off, fit) mapping a point in capture B's (rotated+flipped) pixel
-    space to capture A's (rotated+flipped) pixel space, using a cached
-    alignment from serve_cloupe_align_stream if one was already computed for
-    this image pair + rotation/flip combination, else computing it fresh."""
-    cache_key = _cloupe_align_cache_key(img_a_path, img_b_path, a_rotation, a_flip_x, a_flip_y,
-                                         b_rotation, b_flip_x, b_flip_y)
+def _cloupe_align_transform(entries: list[dict]) -> list[tuple]:
+    """[(mat, off, fit), ...], one per entry (same order/length as
+    `entries`). Index 0 (the anchor) is always (identity, zero, 1.0) — it's
+    never itself warped. mat/off for entry k map its own (rotated+flipped)
+    pixel space into the anchor's; fit is k's pairwise alignment score
+    against entry k-1 (not a chain-wide score — see the module comment
+    above on why these stay per-pair rather than collapsed into one number).
+
+    Uses a cached chain result from serve_cloupe_align_stream if one was
+    already computed for this exact ordered entry list, else computes it
+    fresh (e.g. /api/cloupe_merge_spots called without a prior
+    /api/cloupe_align_stream run)."""
+    cache_key = _cloupe_align_cache_key(entries)
     cached = _cloupe_align_cache.get(cache_key)
     if cached is not None:
-        mask_a, mask_b, alignment = cached["mask_a"], cached["mask_b"], cached["alignment"]
+        mats, offs, pairwise_fits = cached["mats"], cached["offs"], cached["pairwise_fits"]
     else:
-        img_a = _load_flipped(img_a_path, a_rotation, a_flip_x, a_flip_y).convert("RGB")
-        img_b = _load_flipped(img_b_path, b_rotation, b_flip_x, b_flip_y).convert("RGB")
-        mask_a = compute_mask(img_a, image_type="spatial") > 0.5
-        mask_b = compute_mask(img_b, image_type="spatial") > 0.5
-        alignment = _find_alignment_gpa(mask_b, mask_a)
-        # Computed fresh (e.g. /api/cloupe_merge_spots called without a prior
-        # /api/cloupe_align_stream run) — cache it so a repeat call for the
-        # same image pair + rotation/flip combo doesn't redo this ~2s computation.
+        masks = []
+        for e in entries:
+            img = _load_flipped(e["img_path"], e["rotation"], e["flip_x"], e["flip_y"]).convert("RGB")
+            masks.append(compute_mask(img, image_type="spatial") > 0.5)
+
+        mats, offs, pairwise_aligns = [np.eye(2)], [np.zeros(2)], []
+        for k in range(1, len(entries)):
+            align_k = _find_alignment_gpa(masks[k], masks[k - 1])
+            pairwise_aligns.append(align_k)
+            mat_k, off_k = mat_off_from_alignment(align_k, masks[k], masks[k - 1])
+            mat_chain, off_chain = compose_similarity(mat_k, off_k, mats[k - 1], offs[k - 1])
+            mats.append(mat_chain)
+            offs.append(off_chain)
+        pairwise_fits = [a[4] for a in pairwise_aligns]
+        # Cached under the same key/shape serve_cloupe_align_stream writes,
+        # so a repeat call for the same ordered entries doesn't redo this
+        # ~2s-per-pair computation.
         _cache_put(_cloupe_align_cache, cache_key, {
-            "mask_a": mask_a, "mask_b": mask_b, "alignment": alignment,
+            "masks": masks, "mats": mats, "offs": offs, "pairwise_fits": pairwise_fits,
         })
 
-    angle, scale, tx, ty, fit = alignment
-    cos_a, sin_a = float(np.cos(angle)), float(np.sin(angle))
-    mat = scale * np.array([[cos_a, sin_a], [-sin_a, cos_a]])
-    ys, xs = np.where(mask_b); c_d = np.array([ys.mean(), xs.mean()])
-    ys, xs = np.where(mask_a); c_s = np.array([ys.mean(), xs.mean()])
-    off = c_s - mat @ c_d + np.array([ty, tx])
-    return mat, off, float(fit)
+    fits = [1.0] + list(pairwise_fits)
+    return list(zip(mats, offs, fits))
 
 
-def merged_cloupe_spots(cloupe_a: Path, cloupe_b: Path, img_a_path: Path, img_b_path: Path,
-                         a_rotation: int = 0, a_flip_x: bool = False, a_flip_y: bool = False,
-                         b_rotation: int = 0, b_flip_x: bool = False, b_flip_y: bool = False,
-                         root: Path | None = None) -> dict:
-    """Combine two cloupes' spot sets into capture A's pixel space.
+def merged_cloupe_spots(entries: list[dict], root: Path | None = None) -> dict:
+    """Combine every capture's spot set into the anchor's (entries[0])
+    pixel space.
 
-    a_rotation/a_flip_x/a_flip_y/b_rotation/b_flip_x/b_flip_y: rotation +
-    reflections applied to each capture's own reference photo before
-    alignment (see serve_cloupe_align_stream) — a spot's own cloupe-native
-    coordinates are transformed to match, or the photo and its spots would
-    drift apart under any rotation/flip.
+    entries: ordered list of {"cloupe": Path, "img_path": Path,
+    "rotation": int, "flip_x": bool, "flip_y": bool} — rotation/flip
+    applied to each capture's own reference photo before alignment (see
+    serve_cloupe_align_stream) — a spot's own cloupe-native coordinates are
+    transformed to match, or the photo and its spots would drift apart
+    under any rotation/flip.
 
-    Clustering is dropped entirely in two-capture mode — each cloupe's
+    Clustering is dropped entirely in multi-capture mode — each cloupe's
     "Graph-based" clustering is an independent run with its own cluster-id
     space, not meaningfully comparable across captures, so it isn't even
     sent to the client. Gene expression is unaffected: each spot keeps its
-    origin (source cloupe + local spot index within that cloupe's own spot
-    list) so per-spot and lasso gene lookups still route to the right
+    origin (source cloupe index + local spot index within that cloupe's own
+    spot list) so per-spot and lasso gene lookups still route to the right
     .cloupe file.
     """
     root = root or ROOT
-    spots_a = _load_cloupe_spots(cloupe_a)
-    spots_b = _load_cloupe_spots(cloupe_b)
-    mat, off, fit = _cloupe_align_transform(img_a_path, img_b_path, a_rotation, a_flip_x, a_flip_y,
-                                             b_rotation, b_flip_x, b_flip_y)
+    transforms = _cloupe_align_transform(entries)  # [(mat, off, fit), ...], len == len(entries)
 
     from PIL import Image as _PIL
-    with _PIL.open(img_a_path) as im:
-        raw_a_w, raw_a_h = im.size
-    with _PIL.open(img_b_path) as im:
-        raw_b_w, raw_b_h = im.size
-    # Reported/displayed dims are the post-rotation (possibly axis-swapped)
-    # ones — the frontend's canvas-extent source of truth — while the raw
-    # (pre-rotation) dims feed _transform_point below, which does its own
-    # rotation internally via _rotate_point.
-    img_a_w, img_a_h = (raw_a_h, raw_a_w) if a_rotation in (90, 270) else (raw_a_w, raw_a_h)
-    img_b_w, img_b_h = (raw_b_h, raw_b_w) if b_rotation in (90, 270) else (raw_b_w, raw_b_h)
+    merged: list[dict] = []
+    img_paths, img_dims, n_genes_list = [], [], []
+    for k, e in enumerate(entries):
+        spots = _load_cloupe_spots(e["cloupe"])
+        with _PIL.open(e["img_path"]) as im:
+            raw_w, raw_h = im.size
+        # Reported/displayed dims are the post-rotation (possibly
+        # axis-swapped) ones — the frontend's canvas-extent source of
+        # truth — while the raw (pre-rotation) dims feed _transform_point
+        # below, which does its own rotation internally via _rotate_point.
+        w, h = (raw_h, raw_w) if e["rotation"] in (90, 270) else (raw_w, raw_h)
+        img_paths.append(str(e["img_path"].relative_to(root)))
+        img_dims.append([w, h])
+        n_genes_list.append(spots["n_genes"])
 
-    # Each spot carries both x/y (the shared, "warped-into-A" frame — used for
-    # the projected/hero overlay, lasso, and MEA alignment) and x_native/y_native
-    # (that spot's own capture's un-warped coordinates, rotated+flipped to match
-    # its own photo — used by the Spatial side panel when it's showing that
-    # capture's own reference tiff, via the Z slider). For capture A these are
-    # identical since A is never warped, only (optionally) rotated/flipped.
-    merged = []
-    for i, s in enumerate(spots_a["spots"]):
-        nx, ny = _transform_point(s["x"], s["y"], raw_a_w, raw_a_h, a_rotation, a_flip_x, a_flip_y)
-        merged.append({
-            "barcode": s["barcode"], "source": "a", "src_idx": i,
-            "x": round(nx, 1), "y": round(ny, 1),
-            "x_native": round(nx, 1), "y_native": round(ny, 1),
-        })
-    for i, s in enumerate(spots_b["spots"]):
-        nx, ny = _transform_point(s["x"], s["y"], raw_b_w, raw_b_h, b_rotation, b_flip_x, b_flip_y)
-        pt = mat @ np.array([ny, nx]) + off
-        merged.append({
-            "barcode": s["barcode"], "source": "b", "src_idx": i,
-            "x": round(float(pt[1]), 1), "y": round(float(pt[0]), 1),
-            "x_native": round(nx, 1), "y_native": round(ny, 1),
-        })
+        mat, off, _fit = transforms[k]
+        # Each spot carries both x/y (the shared, "warped-into-anchor" frame
+        # — used for the projected/hero overlay, lasso, and MEA alignment)
+        # and x_native/y_native (that spot's own capture's un-warped
+        # coordinates, rotated+flipped to match its own photo — used by the
+        # Spatial side panel when it's showing that capture's own reference
+        # tiff, via the Z slider). For the anchor these are identical since
+        # it's never warped, only (optionally) rotated/flipped.
+        for i, s in enumerate(spots["spots"]):
+            nx, ny = _transform_point(s["x"], s["y"], raw_w, raw_h, e["rotation"], e["flip_x"], e["flip_y"])
+            if k == 0:
+                x_anchor, y_anchor = nx, ny
+            else:
+                pt = mat @ np.array([ny, nx]) + off
+                x_anchor, y_anchor = float(pt[1]), float(pt[0])
+            merged.append({
+                "barcode": s["barcode"], "source": k, "src_idx": i,
+                "x": round(x_anchor, 1), "y": round(y_anchor, 1),
+                "x_native": round(nx, 1), "y_native": round(ny, 1),
+            })
 
-    return {
+    result = {
         "spots": merged,
-        "fit":   round(fit, 3),
-        # Shared/warped frame extent (= capture A's) — used by the projected
-        # overlay and MEA alignment, which both operate in capture A's space.
-        "img_w": img_a_w, "img_h": img_a_h,
-        # Capture A's tissue photo is now "the" Spatial reference image for the
-        # rest of the wizard (spots live in its pixel space) — the frontend
-        # wires wizardState.spatialPath to this so MEA alignment targets it.
-        "img_a_path": str(img_a_path.relative_to(root)),
-        "img_b_path": str(img_b_path.relative_to(root)),
+        # One fit score per adjacent pair (length N-1) — see the module
+        # comment on why these stay per-pair rather than one chain-wide number.
+        "fits": [round(float(t[2]), 3) for t in transforms[1:]],
+        # Shared/warped frame extent (= the anchor's) — used by the
+        # projected overlay and MEA alignment, which both operate in the
+        # anchor's space.
+        "img_w": img_dims[0][0], "img_h": img_dims[0][1],
+        # The anchor's tissue photo is now "the" Spatial reference image for
+        # the rest of the wizard (spots live in its pixel space) — the
+        # frontend wires wizardState.spatialPath to this so MEA alignment
+        # targets it.
+        "img_paths": img_paths,
         # Each capture's own native image size, for the Spatial side panel
         # when displaying that capture's own reference tiff at native scale.
-        "img_a_w": img_a_w, "img_a_h": img_a_h,
-        "img_b_w": img_b_w, "img_b_h": img_b_h,
-        "n_genes_a": spots_a["n_genes"],
-        "n_genes_b": spots_b["n_genes"],
+        "img_dims": img_dims,
+        "n_genes": n_genes_list,
     }
+    # Back-compat aliases for the still-migrating (Stage 3) 2-capture
+    # frontend contract — remove once the frontend reads the arrays above
+    # directly instead of img_a_path/img_b_path etc.
+    if len(entries) >= 2:
+        result["img_a_path"] = img_paths[0]
+        result["img_b_path"] = img_paths[1]
+        result["img_a_w"], result["img_a_h"] = img_dims[0]
+        result["img_b_w"], result["img_b_h"] = img_dims[1]
+        result["n_genes_a"] = n_genes_list[0]
+        result["n_genes_b"] = n_genes_list[1]
+        result["fit"] = result["fits"][0]
+    return result
 
 
 # ── HTML/CSS/JS ───────────────────────────────────────────────────────────────

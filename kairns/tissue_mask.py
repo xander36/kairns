@@ -621,6 +621,37 @@ def _find_alignment_gpa(mea_mask, spatial_mask, n=360):
     return float(best_phi), float(best_scale), 0.0, 0.0, float(fit)
 
 
+def mat_off_from_alignment(alignment: tuple, mask_from: np.ndarray, mask_to: np.ndarray):
+    """(mat, off) mapping a point in mask_from's pixel space to mask_to's
+    pixel space, from an (angle, scale, tx, ty, fit) tuple (as returned by
+    _find_alignment/_find_alignment_gpa) computed for that same
+    (mask_from, mask_to) pair. Factored out of what used to be inline
+    duplicate construction in align_electrodes_to_spatial and
+    browser.py's _cloupe_align_transform, so chain composition (see
+    compose_similarity) can reuse the exact same math per adjacent pair."""
+    angle, scale, tx, ty, _fit = alignment
+    cos_a, sin_a = float(np.cos(angle)), float(np.sin(angle))
+    mat = scale * np.array([[cos_a, sin_a], [-sin_a, cos_a]])
+    ys, xs = np.where(mask_from); c_d = np.array([ys.mean(), xs.mean()])
+    ys, xs = np.where(mask_to);   c_s = np.array([ys.mean(), xs.mean()])
+    off = c_s - mat @ c_d + np.array([ty, tx])
+    return mat, off
+
+
+def compose_similarity(mat1: np.ndarray, off1: np.ndarray, mat2: np.ndarray, off2: np.ndarray):
+    """Compose two similarity transforms applied in sequence: point -> f1 ->
+    f2. f1(p) = mat1 @ p + off1; f2(q) = mat2 @ q + off2. Returns (mat, off)
+    for the single combined transform f2(f1(p)) = mat @ p + off.
+
+    Used to chain-align N captures: if T_k maps capture k's native pixel
+    space into the anchor's (T_1 = identity), and pairwise(k+1, k) maps
+    capture k+1's native space into capture k's native space, then
+    T_{k+1} = compose(pairwise(k+1, k), T_k) maps capture k+1 directly into
+    the anchor's frame — apply the pairwise step first, then whatever it
+    took to get capture k itself into the anchor frame."""
+    return mat2 @ mat1, mat2 @ off1 + off2
+
+
 def manual_alignment_from_canvas(mea_mask, spatial_mask, angle: float, scale_t1: float,
                                    canvas_tx: float, canvas_ty: float,
                                    canvas_size: int = 512) -> tuple:

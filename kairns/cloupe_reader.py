@@ -475,6 +475,93 @@ def export_gene_expr_csv_merged(sources: list[tuple], a_label: str = "Capture A"
     return _diff_table_csv(rows, a_label, b_label)
 
 
+# ── N-way ("Slice vs Slice", multi-capture) region comparison ────────────────
+#
+# _region_means_merged/load_gene_expr_compare_merged above (used by the
+# single-capture Universe/Local and the 2-capture "A vs B" lasso modes) take
+# a `sources: list[tuple]` but MERGE arbitrarily many sources down into
+# exactly 2 aggregate buckets (uni/loc) — they're built for "Universe
+# possibly spanning multiple files" vs "Local possibly spanning multiple
+# files", not "N separate per-slice series to plot side by side". The
+# functions below are the genuinely N-way counterpart: one lassoed region's
+# expression shown as its own separate mean vector per aligned slice.
+
+def _region_means_multi(sources: list[tuple]):
+    """Per-gene mean expression computed SEPARATELY for each source (see the
+    module comment above for why this isn't just _region_means_merged).
+
+    sources: [(cloupe_path, spot_indices), ...] — indices are local to each
+    cloupe file's own spot list.
+
+    Returns (genes, means_per_source, n_per_source):
+      genes: sorted union of gene names across all sources.
+      means_per_source: list (one np.ndarray per source, aligned to `genes`)
+        of that source's mean UMI count per spot.
+      n_per_source: list (one per source) of spot counts.
+    """
+    sums_per_source: list[dict[str, float]] = []
+    n_per_source: list[int] = []
+    for cloupe_path, spot_indices in sources:
+        ptrs, indices, values, genes_local = _ensure_csc_cache(cloupe_path)
+        n_real = len(genes_local)
+        s = _spot_gene_sums(ptrs, indices, values, n_real, spot_indices)
+        sums_per_source.append({g: float(s[i]) for i, g in enumerate(genes_local) if s[i]})
+        n_per_source.append(len(spot_indices))
+
+    all_genes = sorted(set().union(*sums_per_source)) if sums_per_source else []
+    means_per_source = [
+        np.array([sums.get(g, 0.0) / max(1, n) for g in all_genes])
+        for sums, n in zip(sums_per_source, n_per_source)
+    ]
+    return all_genes, means_per_source, n_per_source
+
+
+def load_gene_expr_compare_multi(sources: list[tuple], top_n: int = 12) -> dict:
+    """Genes ranked by how much their expression varies across the N given
+    sources — coefficient of variation across each source's own per-source
+    mean, since there's no single "enrichment ratio" once more than 2 series
+    are compared at once (unlike load_gene_expr_compare_merged's Local/
+    Universe pairwise ratio). Feeds the multi-capture "Slice vs Slice" lasso
+    mode's grouped-bar chart (one bar per slice per gene)."""
+    genes, means_per_source, n_per_source = _region_means_multi(sources)
+    if not genes:
+        return {"genes": [], "means": [], "n": n_per_source}
+
+    epsilon = 0.01
+    matrix = np.array(means_per_source)  # shape (n_sources, n_genes)
+    expressed = np.where(matrix.sum(axis=0) > 0)[0]
+    mean_across = matrix[:, expressed].mean(axis=0)
+    std_across = matrix[:, expressed].std(axis=0)
+    cv = std_across / (mean_across + epsilon)
+    order = expressed[np.argsort(-cv)][:top_n]
+
+    return {
+        "genes": [genes[i] for i in order],
+        # One row per (kept) gene, one value per source — the frontend draws
+        # this directly as N side-by-side bars per row, no reshaping needed.
+        "means": [[round(float(matrix[s, i]), 3) for s in range(matrix.shape[0])] for i in order],
+        "n": n_per_source,
+    }
+
+
+def _diff_table_multi_csv(genes: list[str], means_per_source: list, labels: list[str]) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["gene"] + [f"{lbl}_mean_umi" for lbl in labels])
+    matrix = np.array(means_per_source) if means_per_source else np.zeros((len(labels), 0))
+    for i, g in enumerate(genes):
+        w.writerow([g] + [round(float(matrix[s, i]), 4) for s in range(len(labels))])
+    return buf.getvalue()
+
+
+def export_gene_expr_csv_multi(sources: list[tuple], labels: list[str]) -> str:
+    """Full (uncapped) per-slice expression table for the multi-capture
+    "Slice vs Slice" lasso comparison, as CSV text — one column per slice,
+    every gene expressed in any of them, not just the chart's top_n."""
+    genes, means_per_source, _n = _region_means_multi(sources)
+    return _diff_table_multi_csv(genes, means_per_source, labels)
+
+
 def load_gene_expr(cloupe_path: Path, spot_idx: int, top_n: int = 25) -> dict:
     """Top-N genes by UMI count for one Visium spot. Uses disk-cached CSC arrays."""
     ptrs, indices, values, genes = _ensure_csc_cache(cloupe_path)

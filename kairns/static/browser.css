@@ -76,6 +76,8 @@ input[type=range] { accent-color: var(--accent); cursor: pointer; }
 
 /* ── select view (Step 1) ── */
 .select-controls { display: flex; align-items: center; gap: 10px; }
+.exp-name-label { font-size: 0.8rem; color: var(--text-dim); white-space: nowrap; }
+.exp-name-label strong { color: var(--text); font-weight: 700; }
 /* Same amber warning language as #lasso-clip-warning/#lasso-toast elsewhere
    in the app — this is the one place in the wizard where getting orientation
    wrong produces a silently-wrong result rather than an error, so it's
@@ -196,8 +198,11 @@ input[type=range] { accent-color: var(--accent); cursor: pointer; }
   padding: 4px 0 8px; border-bottom: 2px solid;
   text-align: center;
 }
-.pipe-col:first-child .pipe-col-header { color: var(--mea); border-color: var(--mea); }
-.pipe-col:last-child  .pipe-col-header { color: var(--spatial); border-color: var(--spatial); }
+/* Colored by identity (element id), not DOM position — #pipe-sp-col/
+   #pipe-mea-col are deliberately in Spatial-first order in the markup, and
+   this coloring must track which column is which regardless of order. */
+#pipe-mea-col .pipe-col-header { color: var(--mea); border-color: var(--mea); }
+#pipe-sp-col  .pipe-col-header { color: var(--spatial); border-color: var(--spatial); }
 
 .pipe-step { display: flex; flex-direction: column; gap: 5px; }
 .pipe-step-label {
@@ -224,7 +229,15 @@ input[type=range] { accent-color: var(--accent); cursor: pointer; }
   width: 320px; height: 320px; max-width: 100%;
   background: var(--surf-2); border: 1px solid var(--line); border-radius: var(--radius-sm);
 }
-.pipe-anim-stats { font-size: 0.75rem; color: var(--text-dim); letter-spacing: 0.04em; font-family: var(--font-mono); }
+/* flex-shrink:0 matters specifically for #exp-anim-stats — it lives in a
+   height-constrained flex column (#exp-anim-panel, sharing fixed viewport
+   height with the Spatial/MEA panels above it) alongside #exp-anim-wrap's
+   own flex:1. Without this, the wrap's greedy flex:1 squeezes this text
+   toward zero height instead of shrinking the canvas to make room, and it
+   ends up overlapping/clipped rather than sitting on its own line. The
+   Step 2 pipeline cards using this same class don't have the problem —
+   that view scrolls freely, so nothing there is fighting over fixed space. */
+.pipe-anim-stats { font-size: 0.75rem; color: var(--text-dim); letter-spacing: 0.04em; font-family: var(--font-mono); flex-shrink: 0; }
 .pipe-continue-row { display: flex; justify-content: center; align-items: center; gap: 10px; padding-top: 18px; }
 .pipe-anim-row { display: flex; gap: 10px; align-items: center; }
 .pipe-score-bar-wrap {
@@ -323,15 +336,35 @@ input[type=range] { accent-color: var(--accent); cursor: pointer; }
 }
 #exp-secondary-col .exp-img-panel { border-right: none; border-bottom: 1px solid var(--line); }
 #exp-secondary-col .exp-img-panel:last-child { border-bottom: none; }
-#exp-anim-panel { flex: 0.7; }
+#exp-anim-panel { flex: 0.9; }
+/* Canvas on one side, the parameter sidebar on the other — a real sidebar
+   (beside the animation), not a caption stacked underneath it. */
+#exp-anim-body { flex: 1; display: flex; flex-direction: row; gap: 8px; min-height: 0; }
 #exp-anim-wrap {
   flex: 1; display: flex; align-items: center; justify-content: center;
-  min-height: 0; overflow: hidden;
+  min-height: 0; min-width: 0; overflow: hidden;
 }
 #exp-anim-canvas {
   max-width: 100%; max-height: 100%;
   background: var(--surf-2); border: 1px solid var(--line); border-radius: var(--radius-sm);
 }
+
+/* Chunky parameter sidebar beside the Explore alignment animation — one row
+   per parameter, denser and more legible at a glance than a single thin
+   caption line (which is all the Step 2 pipeline cards use, via
+   .pipe-anim-stats — those live in a freely-scrolling page beside the
+   method controls, not a fixed-width column, so a sidebar doesn't fit
+   there the same way). */
+.align-stats-card {
+  flex: 0 0 148px; display: flex; flex-direction: column; justify-content: center; gap: 7px;
+  background: var(--surf-2); border: 1px solid var(--line); border-radius: var(--radius-sm);
+  padding: 10px; font-family: var(--font-mono);
+}
+.align-stat-row { display: flex; flex-direction: column; gap: 1px; }
+.align-stat-label {
+  font-size: 0.58rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted);
+}
+.align-stat-val { font-size: 0.8rem; color: var(--text); white-space: nowrap; }
 
 /* Image panels (MEA / Spatial) */
 .exp-img-panel {

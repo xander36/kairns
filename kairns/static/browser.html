@@ -18,10 +18,8 @@
 <div id="select-view" class="wizard-view active">
   <div class="wizard-step-label">Select Experiment</div>
   <div class="select-controls">
-    <label>Experiment:</label>
-    <select id="exp-select"><option value="">Loading…</option></select>
-    <a class="btn btn-link" href="/onboard/"
-       title="Onboard an experiment folder found under the data directory so it appears here">Don't see your experiment? Onboard it &rarr;</a>
+    <button class="btn btn-link" onclick="saveAndExit()" title="Save progress and return to the experiment list">&larr; All experiments</button>
+    <span class="exp-name-label">Experiment: <strong id="exp-name-display"></strong></span>
     <label class="btn btn-link" for="session-load-input-step1"
            title="Skip the wizard and restore a previously saved session file directly">📂 Load Session</label>
     <input type="file" id="session-load-input-step1" accept="application/json" class="visually-hidden-input" onchange="loadSessionFile(this)">
@@ -142,6 +140,7 @@
   <div class="pipe-topbar">
     <button class="btn" onclick="goBackToSelectFromReview()">← Back</button>
     <span class="pipe-title">Confirm before aligning</span>
+    <button class="btn btn-link" onclick="saveAndExit()" title="Save progress and return to the experiment list">&larr; All experiments</button>
   </div>
   <div id="review-body" class="full-width">
     <div class="review-photos">
@@ -173,6 +172,7 @@
   <div class="pipe-topbar">
     <button class="btn" onclick="goBackToReviewFromCloupeAlign()">← Back</button>
     <span class="pipe-title" id="cloupe-align-topbar-status">Chain-registering each slice onto the previous one's tissue footprint</span>
+    <button class="btn btn-link" onclick="saveAndExit()" title="Save progress and return to the experiment list">&larr; All experiments</button>
   </div>
   <div id="cloupe-align-body" class="full-width">
 
@@ -203,23 +203,24 @@
 <div id="pipeline-view" class="wizard-view">
   <div class="wizard-step-label" id="pipeline-step-label">Tissue Mask Pipeline</div>
   <div class="pipe-topbar">
-    <button class="btn" onclick="goBackToSelect()">← Back</button>
+    <button class="btn" onclick="goBackFromPipeline()">← Back</button>
     <span class="pipe-title" id="pipe-status"></span>
+    <button class="btn btn-link" onclick="saveAndExit()" title="Save progress and return to the experiment list">&larr; All experiments</button>
   </div>
   <div id="pipe-body">
     <div class="pipe-cols" id="pipe-cols">
-      <div class="pipe-col" id="pipe-mea-col">
-        <div class="pipe-col-header">MEA</div>
-      </div>
       <div class="pipe-col" id="pipe-sp-col">
         <div class="pipe-col-header">Spatial</div>
+      </div>
+      <div class="pipe-col" id="pipe-mea-col">
+        <div class="pipe-col-header">MEA</div>
       </div>
     </div>
     <div class="pipe-final-section" id="pipe-final-section" style="display:none">
       <div class="pipe-align-header" id="pipe-final-masks-header">Final Tissue Masks</div>
       <div class="pipe-final-cols" id="pipe-final-cols">
-        <img id="pipe-final-mea" class="pipe-final-img" alt="">
         <img id="pipe-final-spatial" class="pipe-final-img" alt="">
+        <img id="pipe-final-mea" class="pipe-final-img" alt="">
       </div>
       <div id="pipe-align-section">
         <div class="pipe-align-header">Alignment Method</div>
@@ -272,7 +273,8 @@
 <!-- Step 3: Electrode / Spatial explorer -->
 <div id="explore-view">
   <div class="exp-topbar">
-    <button class="btn" onclick="restartWizard()">← Back</button>
+    <button class="btn" onclick="goBackFromExplore()">← Back</button>
+    <button class="btn btn-link" onclick="saveAndExit()" title="Save progress and return to the experiment list">&larr; All experiments</button>
     <span id="exp-mode-chip" class="exp-mode-chip st-only">ST</span>
     <span id="exp-zslice-controls" class="zslice-controls" style="display:none">
       <label class="zslice-z-label">Z</label>
@@ -394,7 +396,7 @@
 
     <div id="exp-projected-panel">
       <div class="exp-panel-label with-controls">
-        <span>Combined — MEA + Spatial overlay · scroll to zoom · drag to pan</span>
+        <span>Combined — Spatial + MEA overlay · scroll to zoom · drag to pan</span>
         <label class="outline-toggle-label">
           <input type="checkbox" id="exp-outlines-toggle" onchange="toggleMaskOutlines()"> Mask outlines
         </label>
@@ -454,6 +456,19 @@
 
     <div id="exp-secondary-col">
 
+      <div id="exp-spatial-panel" class="exp-img-panel">
+        <div class="exp-panel-label" id="exp-spatial-panel-label">Spatial — Visium Spots</div>
+        <div id="exp-spatial-wrap">
+          <img id="exp-spatial-img" alt="">
+          <canvas id="exp-spatial-canvas"
+            onmousemove="onSpatialMove(event)"
+            onclick="onSpatialClick(event)"
+            onmouseleave="onSpatialLeave()">
+          </canvas>
+        </div>
+        <div id="exp-cluster-legend"></div>
+      </div>
+
       <div id="exp-mea-panel" class="exp-img-panel">
         <div class="exp-panel-label">MEA — Electrode Activity</div>
         <div id="exp-canvas-wrap">
@@ -471,25 +486,14 @@
         </div>
       </div>
 
-      <div id="exp-spatial-panel" class="exp-img-panel">
-        <div class="exp-panel-label" id="exp-spatial-panel-label">Spatial — Visium Spots</div>
-        <div id="exp-spatial-wrap">
-          <img id="exp-spatial-img" alt="">
-          <canvas id="exp-spatial-canvas"
-            onmousemove="onSpatialMove(event)"
-            onclick="onSpatialClick(event)"
-            onmouseleave="onSpatialLeave()">
-          </canvas>
-        </div>
-        <div id="exp-cluster-legend"></div>
-      </div>
-
       <div id="exp-anim-panel" class="exp-img-panel">
         <div class="exp-panel-label">MEA &rarr; Spatial Alignment</div>
-        <div id="exp-anim-wrap">
-          <canvas id="exp-anim-canvas" width="320" height="320"></canvas>
+        <div id="exp-anim-body">
+          <div id="exp-anim-wrap">
+            <canvas id="exp-anim-canvas" width="320" height="320"></canvas>
+          </div>
+          <div class="align-stats-card" id="exp-anim-stats"></div>
         </div>
-        <div class="pipe-anim-stats" id="exp-anim-stats"></div>
       </div>
 
     </div>

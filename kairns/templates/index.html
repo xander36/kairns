@@ -22,25 +22,27 @@ body{
 h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-align:center}
 .subtitle{font-size:13px;color:var(--muted);margin-bottom:52px;text-align:center}
 .wrap{width:100%;max-width:880px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(390px,1fr));gap:16px}
+.list{display:flex;flex-direction:column;gap:12px}
 
 .card{
-  display:block;text-decoration:none;color:var(--text);
+  display:flex;align-items:center;gap:18px;text-decoration:none;color:var(--text);
   background:var(--surf);
   border:1px solid var(--line);
   border-radius:var(--radius-md);
-  padding:24px 24px 20px;
+  padding:18px 24px;
   transition:transform .15s,box-shadow .15s;
 }
-.card:hover{transform:translateY(-3px);box-shadow:0 14px 44px rgba(0,0,0,.5)}
+.card:hover{transform:translateY(-2px);box-shadow:0 14px 44px rgba(0,0,0,.5)}
 
-.tag{font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--ac);margin-bottom:10px}
-.name{font-size:20px;font-weight:700;letter-spacing:-.01em;margin-bottom:6px}
-.desc{font-size:12px;color:var(--muted);line-height:1.55;margin-bottom:16px}
+.card-main{flex:1;min-width:0}
+.card-head{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.name{font-size:16px;font-weight:700;letter-spacing:-.01em}
 .pills{display:flex;flex-wrap:wrap;gap:5px}
 .pill{font-size:10px;font-weight:600;padding:2px 8px;border-radius:20px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);color:var(--muted)}
-.arrow{position:absolute;bottom:20px;right:20px;font-size:18px;color:var(--ac);opacity:.5;transition:opacity .15s,transform .15s}
+.arrow{font-size:18px;color:var(--ac);opacity:.5;transition:opacity .15s,transform .15s;flex-shrink:0}
 .card:hover .arrow{opacity:1;transform:translateX(3px)}
+.empty-list{color:var(--muted);font-size:13px;text-align:center;margin-top:20px}
+.saved-at{font-size:10px;color:var(--muted);margin-top:6px;font-family:var(--font-mono)}
 
 .data-dir-card{background:var(--surf);border:1px solid var(--line);border-radius:14px;padding:18px 22px;margin-bottom:24px}
 .data-dir-label{font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin-bottom:10px}
@@ -73,29 +75,7 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
     <div class="data-dir-status" id="data-dir-status"></div>
   </div>
 
-  <div class="grid">
-
-    <a class="card corner-frame" href="/browser/" style="--ac:#7eb8f7">
-      <div class="tag">3-Step Wizard</div>
-      <div class="name">Launch Browser</div>
-      <div class="desc">Select an experiment, review the automated tissue-segmentation pipeline and choose an alignment method (Snug-Fit Search or Generalized Procrustes), then explore co-registered MEA electrode activity alongside Visium spatial transcriptomics &mdash; mask overlays, voltage traces, gene expression, and lasso-based region comparison.</div>
-      <div class="pills">
-        <span class="pill">3Brain BRW</span><span class="pill">10x Visium</span><span class="pill">Tissue alignment</span><span class="pill">Lasso compare</span>
-      </div>
-      <span class="arrow">&#8594;</span>
-    </a>
-
-    <a class="card corner-frame" href="/onboard/" style="--ac:#4ade80">
-      <div class="tag">Data Ingest</div>
-      <div class="name">Onboard Experiments</div>
-      <div class="desc">Review experiment folders found under the data directory and confirm which photo pairs with the MEA recording and which pairs with the Spatial data &mdash; an experiment only appears in the browser's Step 1 once it's been onboarded.</div>
-      <div class="pills">
-        <span class="pill">MEA</span><span class="pill">Spatial</span><span class="pill">Reference photos</span>
-      </div>
-      <span class="arrow">&#8594;</span>
-    </a>
-
-  </div>
+  <div class="list" id="exp-list">Loading&hellip;</div>
 </div>
 
 <script>
@@ -152,6 +132,67 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
     }
   });
 })();
+
+// Onboarding is just the earliest phase of one continuous per-experiment
+// pipeline now, so this list — not two static "Launch Browser"/"Onboard
+// Experiments" cards — is the single home screen: every experiment folder,
+// wherever it currently sits, with one click to resume exactly there.
+function _statusFor(exp) {
+  if (!exp.onboarded) {
+    return { label: 'Needs setup', href: '/onboard/?experiment=' + encodeURIComponent(exp.name) };
+  }
+  if (exp.session_stage === 'explore') {
+    return { label: 'Exploring', cls: 'ok', href: `/browser/?experiment=${encodeURIComponent(exp.name)}&resume=1` };
+  }
+  if (exp.session_stage === 'select') {
+    return { label: 'In progress — Step 1', href: `/browser/?experiment=${encodeURIComponent(exp.name)}&resume=1` };
+  }
+  return { label: 'Ready', cls: 'ok', href: `/browser/?experiment=${encodeURIComponent(exp.name)}` };
+}
+
+function _pillsFor(exp) {
+  const pills = [];
+  if (exp.cloupes.length > 1) pills.push(exp.cloupes.length + ' captures');
+  else if (exp.cloupes.length) pills.push('Spatial');
+  if (exp.brw.length) pills.push('MEA');
+  return pills.map(p => `<span class="pill">${p}</span>`).join('');
+}
+
+function renderExperiments(experiments) {
+  const root = document.getElementById('exp-list');
+  root.innerHTML = '';
+  if (!experiments.length) {
+    root.innerHTML = '<div class="empty-list">No experiment folders found under the data directory.</div>';
+    return;
+  }
+  experiments.forEach(exp => {
+    const status = _statusFor(exp);
+    const card = document.createElement('a');
+    card.className = 'card corner-frame';
+    card.href = status.href;
+    card.style.setProperty('--ac', status.cls === 'ok' ? '#4ade80' : '#7eb8f7');
+    const savedAt = exp.session_saved_at
+      ? `<div class="saved-at">Last saved ${new Date(exp.session_saved_at).toLocaleString()}</div>` : '';
+    card.innerHTML = `
+      <div class="card-main">
+        <div class="card-head">
+          <span class="name">${exp.name}</span>
+          <span class="badge${status.cls ? ' ' + status.cls : ''}">${status.label}</span>
+        </div>
+        <div class="pills">${_pillsFor(exp)}</div>
+        ${savedAt}
+      </div>
+      <span class="arrow">&#8594;</span>`;
+    root.appendChild(card);
+  });
+}
+
+fetch('/api/onboarding_experiments')
+  .then(r => r.json())
+  .then(renderExperiments)
+  .catch(err => {
+    document.getElementById('exp-list').innerHTML = '<div class="empty-list">Failed to load experiments: ' + err.message + '</div>';
+  });
 </script>
 </body>
 </html>

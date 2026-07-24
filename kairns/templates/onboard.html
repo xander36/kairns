@@ -61,16 +61,22 @@ select:disabled{opacity:.5}
 .save-status.ok{color:var(--success)}
 .save-status.err{color:var(--error)}
 
-.empty{color:var(--muted);font-size:13px;text-align:center;margin-top:20px}
+/* Next-step CTA — deliberately a separate row/color from row-bottom's green
+   Save button: Save commits a local edit on this card, Continue leaves the
+   page and moves to the next phase of the pipeline. Reuses the same accent
+   teal .btn-primary already used for "move forward" actions in the browser
+   wizard (Explore →, Continue →), so it reads as the same kind of action. */
+.continue-row{ display:flex; align-items:center; gap:12px; margin-top:20px; padding-top:16px; border-top:1px solid var(--line); }
+.continue-hint{ font-size:12px; color:var(--muted); }
 </style>
 </head>
 <body>
 
-<a class="back" href="/">&#8592; Kairns</a>
+<a class="back" href="/">&#8592; All experiments</a>
 
 <div class="site-tag">Kairns &mdash; Data Ingest</div>
-<h1>Onboard Experiments</h1>
-<p class="subtitle">Every experiment folder found under the data directory is listed here. Confirm which photo pairs with its MEA recording and which pairs with its Spatial data — only onboarded experiments show up in the browser's Step 1.</p>
+<h1>Onboard Experiment</h1>
+<p class="subtitle">Confirm which photo pairs with this experiment's MEA recording and which pairs with its Spatial data — an experiment isn't ready for the browser until this is done.</p>
 
 <div class="wrap" id="cards">Loading&hellip;</div>
 
@@ -149,7 +155,9 @@ async function saveOne(exp, meaSel, spSel, cloupeSels, cloupeOrder, statusEl, bt
     if (!resp.ok) throw new Error(data.error || 'Save failed');
     statusEl.textContent = 'Saved ✓';
     statusEl.className = 'save-status ok';
-    renderCards(await (await fetch('/api/onboarding_experiments')).json());
+    const experiments = await (await fetch('/api/onboarding_experiments')).json();
+    const fresh = experiments.find(e => e.name === exp.name);
+    if (fresh) renderCard(fresh);
   } catch (err) {
     statusEl.textContent = err.message;
     statusEl.className = 'save-status err';
@@ -157,151 +165,186 @@ async function saveOne(exp, meaSel, spSel, cloupeSels, cloupeOrder, statusEl, bt
   }
 }
 
-function renderCards(experiments) {
+// Renders the one experiment this page is scoped to (?experiment=<name> —
+// see the entry point at the bottom of this file). Onboarding used to list
+// every experiment folder on one page; now that the home page (index.html)
+// is the single place experiments are picked from, this page only ever
+// needs to show the one the user was sent here to finish.
+function renderCard(exp) {
   const root = document.getElementById('cards');
   root.innerHTML = '';
-  if (!experiments.length) {
-    root.innerHTML = '<div class="empty">No experiment folders found under the data directory.</div>';
-    return;
-  }
-  experiments.forEach(exp => {
-    const card = document.createElement('div');
-    card.className = 'card' + (exp.onboarded ? ' onboarded' : '');
 
-    const head = document.createElement('div');
-    head.className = 'card-head';
-    head.innerHTML = `<span class="card-name">${exp.name}</span>` +
-      `<span class="badge${exp.onboarded ? ' onboarded' : ''}">${exp.onboarded ? 'Onboarded' : 'Needs setup'}</span>`;
-    card.appendChild(head);
+  const card = document.createElement('div');
+  card.className = 'card' + (exp.onboarded ? ' onboarded' : '');
 
-    let meaSel = null, spSel = null;
-    const fieldsRow = document.createElement('div');
-    fieldsRow.className = 'fields-row';
+  const head = document.createElement('div');
+  head.className = 'card-head';
+  head.innerHTML = `<span class="card-name">${exp.name}</span>` +
+    `<span class="badge${exp.onboarded ? ' onboarded' : ''}">${exp.onboarded ? 'Onboarded' : 'Needs setup'}</span>`;
+  card.appendChild(head);
 
-    if (exp.brw.length) {
-      const field = document.createElement('div');
-      field.className = 'field';
-      field.innerHTML = '<label>MEA reference photo</label>' + _dataFilesHtml(exp.brw);
-      if (exp.mea.length) {
-        const picker = _buildPicker(exp.mea, exp.ambiguous, exp.manifest.mea_image);
-        meaSel = picker.select;
-        field.appendChild(picker.select);
-        field.appendChild(picker.preview);
-      } else {
-        field.innerHTML += '<div class="none-note">No candidate photo found for this experiment’s MEA data.</div>';
-      }
-      fieldsRow.appendChild(field);
+  let meaSel = null, spSel = null;
+  const fieldsRow = document.createElement('div');
+  fieldsRow.className = 'fields-row';
+
+  // Spatial/cloupe field(s) are built and appended first — Spatial takes
+  // visual priority over MEA throughout the app (lists, previews, panel
+  // order), and this row's DOM order is what puts it there (plain flexbox,
+  // no CSS order override).
+  let cloupeSels = null, cloupeOrder = null;
+  if (exp.cloupes.length > 1) {
+    // Multi-capture experiment — each .cloupe is a physically distinct
+    // capture photograph (e.g. an adjacent tissue slice), so every one
+    // needs its own confirmed pairing rather than a single shared
+    // "Spatial reference photo", plus a confirmed anatomical sequence
+    // (mirrors browser.py's ordered_cloupes(): a saved order wins only
+    // if it's a valid permutation of the current cloupe set, else fall
+    // back to discovery order).
+    cloupeSels = new Map();
+    const savedOrder = exp.manifest.cloupe_order || [];
+    const validOrder = savedOrder.length === exp.cloupes.length &&
+      new Set(savedOrder).size === exp.cloupes.length &&
+      savedOrder.every(p => exp.cloupes.includes(p));
+    cloupeOrder = validOrder ? savedOrder.slice() : exp.cloupes.slice();
+
+    const cloupeFields = new Map();  // cloupePath -> field element
+    const posSelects   = new Map();  // cloupePath -> position <select>
+
+    // Renumber + re-append every field in current cloupeOrder sequence —
+    // appendChild on an already-attached node moves it, so this reorders
+    // the DOM without rebuilding pickers (keeps chosen values/previews).
+    function renumber() {
+      cloupeOrder.forEach((path, i) => {
+        posSelects.get(path).value = String(i);
+        cloupeFields.get(path).querySelector('.slice-num').textContent = `Slice ${i + 1}`;
+        fieldsRow.appendChild(cloupeFields.get(path));
+      });
     }
 
-    let cloupeSels = null, cloupeOrder = null;
-    if (exp.cloupes.length > 1) {
-      // Multi-capture experiment — each .cloupe is a physically distinct
-      // capture photograph (e.g. an adjacent tissue slice), so every one
-      // needs its own confirmed pairing rather than a single shared
-      // "Spatial reference photo", plus a confirmed anatomical sequence
-      // (mirrors browser.py's ordered_cloupes(): a saved order wins only
-      // if it's a valid permutation of the current cloupe set, else fall
-      // back to discovery order).
-      cloupeSels = new Map();
-      const savedOrder = exp.manifest.cloupe_order || [];
-      const validOrder = savedOrder.length === exp.cloupes.length &&
-        new Set(savedOrder).size === exp.cloupes.length &&
-        savedOrder.every(p => exp.cloupes.includes(p));
-      cloupeOrder = validOrder ? savedOrder.slice() : exp.cloupes.slice();
-
-      const cloupeFields = new Map();  // cloupePath -> field element
-      const posSelects   = new Map();  // cloupePath -> position <select>
-
-      // Renumber + re-append every field in current cloupeOrder sequence —
-      // appendChild on an already-attached node moves it, so this reorders
-      // the DOM without rebuilding pickers (keeps chosen values/previews).
-      function renumber() {
-        cloupeOrder.forEach((path, i) => {
-          posSelects.get(path).value = String(i);
-          cloupeFields.get(path).querySelector('.slice-num').textContent = `Slice ${i + 1}`;
-          fieldsRow.appendChild(cloupeFields.get(path));
-        });
-      }
-
-      exp.cloupes.forEach(cloupePath => {
-        const field = document.createElement('div');
-        field.className = 'field';
-        const label = document.createElement('label');
-        label.innerHTML = `<span class="slice-num"></span> — ${_filename(cloupePath)}`;
-        const posSel = document.createElement('select');
-        posSel.className = 'slice-pos-select';
-        exp.cloupes.forEach((_, i) => {
-          const opt = document.createElement('option');
-          opt.value = String(i); opt.textContent = `Position ${i + 1}`;
-          posSel.appendChild(opt);
-        });
-        posSel.addEventListener('change', () => {
-          const newPos = parseInt(posSel.value, 10);
-          cloupeOrder.splice(cloupeOrder.indexOf(cloupePath), 1);
-          cloupeOrder.splice(newPos, 0, cloupePath);
-          renumber();
-        });
-        label.appendChild(posSel);
-        field.appendChild(label);
-
-        if (exp.spatial.length) {
-          const picker = _buildPicker(exp.spatial, exp.ambiguous, exp.manifest.cloupe_images[cloupePath]);
-          cloupeSels.set(cloupePath, picker.select);
-          field.appendChild(picker.select);
-          field.appendChild(picker.preview);
-        } else {
-          field.innerHTML += '<div class="none-note">No candidate photo found for this experiment’s Spatial data.</div>';
-        }
-        cloupeFields.set(cloupePath, field);
-        posSelects.set(cloupePath, posSel);
-      });
-      renumber();
-    } else if (exp.cloupes.length) {
+    exp.cloupes.forEach(cloupePath => {
       const field = document.createElement('div');
       field.className = 'field';
-      field.innerHTML = '<label>Spatial reference photo</label>' + _dataFilesHtml(exp.cloupes);
+      const label = document.createElement('label');
+      label.innerHTML = `<span class="slice-num"></span> — ${_filename(cloupePath)}`;
+      const posSel = document.createElement('select');
+      posSel.className = 'slice-pos-select';
+      exp.cloupes.forEach((_, i) => {
+        const opt = document.createElement('option');
+        opt.value = String(i); opt.textContent = `Position ${i + 1}`;
+        posSel.appendChild(opt);
+      });
+      posSel.addEventListener('change', () => {
+        const newPos = parseInt(posSel.value, 10);
+        cloupeOrder.splice(cloupeOrder.indexOf(cloupePath), 1);
+        cloupeOrder.splice(newPos, 0, cloupePath);
+        renumber();
+      });
+      label.appendChild(posSel);
+      field.appendChild(label);
+
       if (exp.spatial.length) {
-        const picker = _buildPicker(exp.spatial, exp.ambiguous, exp.manifest.spatial_image);
-        spSel = picker.select;
+        const picker = _buildPicker(exp.spatial, exp.ambiguous, exp.manifest.cloupe_images[cloupePath]);
+        cloupeSels.set(cloupePath, picker.select);
         field.appendChild(picker.select);
         field.appendChild(picker.preview);
       } else {
         field.innerHTML += '<div class="none-note">No candidate photo found for this experiment’s Spatial data.</div>';
       }
-      fieldsRow.appendChild(field);
-    }
-
-    if (!exp.brw.length && !exp.cloupes.length) {
-      const note = document.createElement('div');
-      note.className = 'none-note';
-      note.textContent = 'No MEA or Spatial data found in this folder — nothing to onboard.';
-      card.appendChild(note);
+      cloupeFields.set(cloupePath, field);
+      posSelects.set(cloupePath, posSel);
+    });
+    renumber();
+  } else if (exp.cloupes.length) {
+    const field = document.createElement('div');
+    field.className = 'field';
+    field.innerHTML = '<label>Spatial reference photo</label>' + _dataFilesHtml(exp.cloupes);
+    if (exp.spatial.length) {
+      const picker = _buildPicker(exp.spatial, exp.ambiguous, exp.manifest.spatial_image);
+      spSel = picker.select;
+      field.appendChild(picker.select);
+      field.appendChild(picker.preview);
     } else {
-      card.appendChild(fieldsRow);
+      field.innerHTML += '<div class="none-note">No candidate photo found for this experiment’s Spatial data.</div>';
     }
+    fieldsRow.appendChild(field);
+  }
 
-    if (meaSel || spSel || (cloupeSels && cloupeSels.size)) {
-      const row = document.createElement('div');
-      row.className = 'row-bottom';
-      const btn = document.createElement('button');
-      btn.className = 'btn'; btn.textContent = 'Save';
-      const statusEl = document.createElement('span');
-      statusEl.className = 'save-status';
-      btn.addEventListener('click', () => saveOne(exp, meaSel, spSel, cloupeSels, cloupeOrder, statusEl, btn));
-      row.appendChild(btn); row.appendChild(statusEl);
-      card.appendChild(row);
+  if (exp.brw.length) {
+    const field = document.createElement('div');
+    field.className = 'field';
+    field.innerHTML = '<label>MEA reference photo</label>' + _dataFilesHtml(exp.brw);
+    if (exp.mea.length) {
+      const picker = _buildPicker(exp.mea, exp.ambiguous, exp.manifest.mea_image);
+      meaSel = picker.select;
+      field.appendChild(picker.select);
+      field.appendChild(picker.preview);
+    } else {
+      field.innerHTML += '<div class="none-note">No candidate photo found for this experiment’s MEA data.</div>';
     }
+    fieldsRow.appendChild(field);
+  }
 
-    root.appendChild(card);
-  });
+  if (!exp.brw.length && !exp.cloupes.length) {
+    const note = document.createElement('div');
+    note.className = 'none-note';
+    note.textContent = 'No MEA or Spatial data found in this folder — nothing to onboard.';
+    card.appendChild(note);
+  } else {
+    card.appendChild(fieldsRow);
+  }
+
+  const hasForm = !!(meaSel || spSel || (cloupeSels && cloupeSels.size));
+  if (hasForm) {
+    const row = document.createElement('div');
+    row.className = 'row-bottom';
+    const btn = document.createElement('button');
+    btn.className = 'btn'; btn.textContent = 'Save';
+    const statusEl = document.createElement('span');
+    statusEl.className = 'save-status';
+    btn.addEventListener('click', () => saveOne(exp, meaSel, spSel, cloupeSels, cloupeOrder, statusEl, btn));
+    row.appendChild(btn); row.appendChild(statusEl);
+    card.appendChild(row);
+  }
+
+  // Next-step CTA. Shown whenever the server considers this experiment
+  // onboarded — true on load if it already was, and true again the moment
+  // saveOne() re-renders this card with the fresh post-save status, so
+  // clicking Save and seeing this button appear doubles as the save
+  // confirmation. Not shown for the (rare) no-data-to-onboard case with no
+  // form at all — there's a home-page card for that experiment already.
+  if (exp.onboarded) {
+    const continueRow = document.createElement('div');
+    continueRow.className = 'continue-row';
+    const link = document.createElement('a');
+    link.className = 'btn btn-primary';
+    link.href = '/browser/?experiment=' + encodeURIComponent(exp.name);
+    link.textContent = 'Continue → Data Selection';
+    continueRow.appendChild(link);
+    card.appendChild(continueRow);
+  } else if (hasForm) {
+    const continueRow = document.createElement('div');
+    continueRow.className = 'continue-row';
+    const hint = document.createElement('span');
+    hint.className = 'continue-hint';
+    hint.textContent = 'Save your photo pairings above to continue to data selection.';
+    continueRow.appendChild(hint);
+    card.appendChild(continueRow);
+  }
+
+  root.appendChild(card);
 }
 
-fetch('/api/onboarding_experiments')
-  .then(r => r.json())
-  .then(renderCards)
-  .catch(err => {
-    document.getElementById('cards').innerHTML = '<div class="empty">Failed to load experiments: ' + err.message + '</div>';
-  });
+// Entry point. Experiment choice happens once, on the home page, before
+// this page ever loads (see browser.js's _initFromQueryParams() for the
+// matching pattern on /browser/) — a missing/unknown ?experiment= sends the
+// user back there rather than showing an empty or ambiguous page.
+(async () => {
+  const expName = new URLSearchParams(location.search).get('experiment');
+  const experiments = await fetch('/api/onboarding_experiments').then(r => r.json()).catch(() => []);
+  const exp = expName ? experiments.find(e => e.name === expName) : null;
+  if (!exp) { location.replace('/'); return; }
+  renderCard(exp);
+})();
 </script>
 </body>
 </html>

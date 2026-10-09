@@ -83,12 +83,14 @@ function cycleRotation(target) {
     wizardState.sliceRotation[target] = (_sliceRotation(target) + 90) % 360;
     _updateRotateBtn(target);
     refreshSelectPhotos();
+    scheduleAutosave('select');
     return;
   }
   const t = _ROTATE_TARGETS[target];
   wizardState[t.key] = (wizardState[t.key] + 90) % 360;
   _updateRotateBtn(target);
   refreshSelectPhotos();
+  scheduleAutosave('select');
 }
 
 // Fixed-order categorical slice-identity color (see --slice-* tokens in
@@ -129,8 +131,19 @@ function _animStatsIds() {
 // which two photos get animated differ. `canvasIds` may be an array or a
 // function returning one (the pipe case renders into two canvases at once,
 // per _animCanvasIds() above; the cloupe-align case always has just one).
-function _makeAlignAnim(canvasIds) {
+// domainFromRight: which side "domain" (the image actually transformed by
+// anim_angle/scale/canvas_tx/ty — always MEA for the MEA↔Spatial pipeline,
+// since electrode positions are what get fit into Spatial's frame, never
+// the reverse) starts on and slides in from. Defaults to false (domain on
+// the left, target on the right) for the slice-chain alignment animation,
+// which has no MEA/Spatial identity to prioritize. The MEA↔Spatial
+// instances below (_pipeAnim/_expAnim) pass true so MEA enters from the
+// right and Spatial — shown first/left everywhere else in this app — sits
+// on the left here too.
+function _makeAlignAnim(canvasIds, { domainFromRight = false } = {}) {
   let frame = null, start = null, imgs = null, params = null;
+  const targetSide = domainFromRight ? -1 : 1;
+  const domainSide = -targetSide;
 
   function stop() {
     if (frame) cancelAnimationFrame(frame);
@@ -162,16 +175,16 @@ function _makeAlignAnim(canvasIds) {
 
       ctx.clearRect(0, 0, size, size);
 
-      // Target: slides in from the right, shrunk, until it fills the canvas.
+      // Target: slides in, shrunk, until it fills the canvas.
       ctx.save();
-      ctx.translate(cx + sideShift, cy);
+      ctx.translate(cx + sideShift * targetSide, cy);
       ctx.scale(miniScale, miniScale);
       ctx.drawImage(target, -cx, -cy, size, size);
       ctx.restore();
 
-      // Domain: starts shrunk on the left, then turns/shrinks/slides onto target.
+      // Domain: starts shrunk on the opposite side, then turns/shrinks/slides onto target.
       ctx.save();
-      ctx.translate(cx - sideShift + canvas_tx * t, cy + canvas_ty * t);
+      ctx.translate(cx + sideShift * domainSide + canvas_tx * t, cy + canvas_ty * t);
       ctx.rotate(anim_angle * t);
       const s = (scale_diff + (scale_t1 - scale_diff) * t) * miniScale;
       ctx.scale(s, s);
@@ -202,7 +215,7 @@ function _makeAlignAnim(canvasIds) {
   return { play, stop };
 }
 
-const _pipeAnim = _makeAlignAnim(_animCanvasIds);
+const _pipeAnim = _makeAlignAnim(_animCanvasIds, { domainFromRight: true });
 
 function stopPipeAnimation() { _pipeAnim.stop(); }
 function startPipeAnimation(meaPhotoSrc, spatialPhotoSrc, anim) { _pipeAnim.play(meaPhotoSrc, spatialPhotoSrc, anim); }
@@ -211,7 +224,7 @@ function startPipeAnimation(meaPhotoSrc, spatialPhotoSrc, anim) { _pipeAnim.play
 // decoupled from _pipeAnim so it can show whichever method is currently
 // selected (snug or manual) independently of the snug card's own canvas,
 // which always shows snug's result. See _syncExploreAnimToMethod().
-const _expAnim = _makeAlignAnim(['exp-anim-canvas']);
+const _expAnim = _makeAlignAnim(['exp-anim-canvas'], { domainFromRight: true });
 
 function stopExpAnimation() { _expAnim.stop(); }
 function startExpAnimation(meaPhotoSrc, spatialPhotoSrc, anim) { _expAnim.play(meaPhotoSrc, spatialPhotoSrc, anim); }
@@ -219,11 +232,44 @@ function startExpAnimation(meaPhotoSrc, spatialPhotoSrc, anim) { _expAnim.play(m
 function _fitColor(fit) {
   return fit >= 0.80 ? '#4fca7a' : fit >= 0.60 ? '#f0c040' : '#e05050';
 }
-function _animStatsHtml(anim) {
+
+// One shared {label, value, color?} list backing both stat renderers below —
+// align_tx/ty (target-image pixel space) are present on every anim dict
+// get_animation_data() builds server-side (snug, gpa, and the manual-align
+// response all go through it or mirror its shape); only absent if an older
+// cached/partial dict slips through, hence the guard.
+function _animStatsRows(anim) {
   const fitPct = (anim.fit * 100).toFixed(0);
   const quality = anim.fit >= 0.80 ? 'good' : anim.fit >= 0.60 ? 'fair' : 'poor';
-  return `<span style="color:${_fitColor(anim.fit)}">Fit ${fitPct}% (${quality})</span>` +
-         `  ·  Rotation ${anim.rot_deg.toFixed(1)}°  ·  Scale ${anim.scale_raw.toFixed(2)}×`;
+  const rows = [
+    { label: 'Fit',      value: `${fitPct}% (${quality})`, color: _fitColor(anim.fit) },
+    { label: 'Rotation', value: `${anim.rot_deg.toFixed(1)}°` },
+    { label: 'Scale',    value: `${anim.scale_raw.toFixed(2)}×` },
+  ];
+  if (anim.align_tx !== undefined && anim.align_ty !== undefined) {
+    rows.push({ label: 'Translation', value: `(${anim.align_tx.toFixed(0)}, ${anim.align_ty.toFixed(0)}) px` });
+  }
+  return rows;
+}
+
+// Thin single-line caption — used by the Step 2 pipeline cards
+// (#pipe-anim-stats-snug) and the cloupe-align pair blocks, both laid out
+// in normal scrolling flow with no vertical space pressure.
+function _animStatsHtml(anim) {
+  return _animStatsRows(anim)
+    .map(r => r.color ? `<span style="color:${r.color}">${r.label} ${r.value}</span>` : `${r.label} ${r.value}`)
+    .join('  ·  ');
+}
+
+// Chunky parameter sidebar — one row per stat, used by Explore's
+// MEA→Spatial Alignment corner panel (.align-stats-card in browser.css),
+// which has room for (and benefits from) a denser at-a-glance readout
+// instead of a caption line competing with the animation for space.
+function _animStatsCardHtml(anim) {
+  return _animStatsRows(anim).map(r =>
+    `<div class="align-stat-row"><span class="align-stat-label">${r.label}</span>` +
+    `<span class="align-stat-val"${r.color ? ` style="color:${r.color}"` : ''}>${r.value}</span></div>`
+  ).join('');
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -362,7 +408,7 @@ function _syncExploreAnimToMethod() {
   if (!anim) return;
   startExpAnimation(manualAlign.meaPhotoSrc, manualAlign.spatialPhotoSrc, anim);
   const statsEl = document.getElementById('exp-anim-stats');
-  if (statsEl) statsEl.innerHTML = _animStatsHtml(anim);
+  if (statsEl) statsEl.innerHTML = _animStatsCardHtml(anim);
 }
 
 // Switching between cards is free/instant for "snug" (already cached from
@@ -408,6 +454,7 @@ function useManualAlign() {
         anim_angle: manualAlign.angle, scale_diff: 1 / (data.scale_raw || 1), scale_t1: manualAlign.scaleT1,
         canvas_tx: manualAlign.canvasTx, canvas_ty: manualAlign.canvasTy,
         fit: data.fit, rot_deg: data.rot_deg, scale_raw: data.scale_raw,
+        align_tx: data.tx, align_ty: data.ty,
       };
       _syncExploreAnimToMethod();
     })
@@ -693,25 +740,26 @@ function continueToExplore() {
   startExploreStep();
 }
 
-function goBackToSelect() {
+// Hides every wizard view — the shared ".wizard-view" query plus
+// #explore-view (Step 3 predates that shared class and toggles itself
+// explicitly everywhere else too) — and shows exactly one. Used by every
+// "← Back" button below so stepping back always lands on the view that
+// immediately preceded the current one on THIS run's actual path — not a
+// fixed step list, and never further than one hop — without resetting or
+// recomputing anything: that view's last rendered content is still sitting
+// in the DOM from when it was current, so revealing it again is enough.
+function _showStep(viewId) {
+  document.querySelectorAll('.wizard-view').forEach(el => el.classList.remove('active'));
+  document.getElementById('explore-view').classList.remove('active');
+  document.getElementById(viewId).classList.add('active');
+}
+
+// Pipeline-view is only ever reached via review-view (directly, or via
+// review → cloupe-align-view — see submitSelectStep()/startAlignmentWorkflows()),
+// so its immediate predecessor is always one of those two, never select-view.
+function goBackFromPipeline() {
   stopPipeAnimation();
-  document.getElementById('pipeline-view').classList.remove('active');
-  document.getElementById('select-view').classList.add('active');
-  // Ensure MEA / slice-card panel visibility matches current state
-  const photos = document.getElementById('select-photos');
-  const meaBtn = document.getElementById('mea-toggle-btn');
-  const hasMea = !!wizardState.meaPath;
-  photos.classList.toggle('mea-visible', hasMea);
-  if (meaBtn) {
-    meaBtn.textContent = hasMea ? '− Remove MEA alignment' : '+ Add MEA alignment';
-    meaBtn.classList.toggle('mea-on', hasMea);
-  }
-  const bBtn = document.getElementById('captureb-toggle-btn');
-  photos.classList.toggle('captureb-visible', wizardState.includeCaptureB);
-  if (bBtn) {
-    bBtn.textContent = wizardState.includeCaptureB ? '− Remove extra spatial slices' : '+ Add extra spatial slices';
-    bBtn.classList.toggle('captureb-on', wizardState.includeCaptureB);
-  }
+  _showStep(wizardState.includeCaptureB ? 'cloupe-align-view' : 'review-view');
 }
 
 
@@ -1004,74 +1052,33 @@ function saveMeaEditedImage() {
   });
 })();
 
+// Every onboarded experiment, as returned by /api/experiments — populated
+// once by loadExperiments(), read by _setExperiment()/_resumeToSelectStep()
+// to look up the single experiment a given /browser/ page load names.
+let _experiments = [];
+let _step1ListenersAttached = false;
+
 async function loadExperiments() {
-  const data = await fetch('/api/experiments').then(r => r.json());
-  const sel  = document.getElementById('exp-select');
+  _experiments = await fetch('/api/experiments').then(r => r.json());
+
   const meaSel = document.getElementById('mea-img-select');
   const spSel  = document.getElementById('spatial-img-select');
-  sel.innerHTML = '<option value="">— select experiment —</option>';
-  data.forEach(exp => {
-    const opt = document.createElement('option');
-    opt.value = exp.name; opt.textContent = exp.name; opt._data = exp;
-    sel.appendChild(opt);
-  });
 
   // Re-attach listeners only on first load (avoid duplicates on reload)
-  if (!sel._listenersAttached) {
-    sel._listenersAttached = true;
-    sel.addEventListener('change', () => {
-      const exp = sel.options[sel.selectedIndex]._data;
-      // The MEA panel's visibility (toggled via toggleMeaPanel()) is the source of
-      // truth for whether MEA is actually part of the wizard — the dropdown gets a
-      // default selection either way (so it's ready if the user turns MEA on later),
-      // but wizardState.meaPath must stay null while the panel is hidden, or
-      // submitSelectStep() will launch the MEA pipeline the user never opted into.
-      // /api/experiments only returns onboarded experiments (see /onboard/),
-      // so exp.mea_image/exp.spatial_image are the single reference photo
-      // the user already confirmed there — there's no candidate list left
-      // to pick from here.
-      const meaVisible = document.getElementById('select-photos').classList.contains('mea-visible');
-      const defaultMea = exp ? (exp.mea_image ?? null) : null;
-      wizardState.expName     = exp ? exp.name : null;
-      wizardState.meaPath     = meaVisible ? defaultMea : null;
-      wizardState.spatialPath = exp ? (exp.spatial_image ?? null) : null;
-      wizardState.brwList     = exp ? (exp.brw || []) : [];
-      wizardState.meaList     = exp && exp.mea_image ? [exp.mea_image] : [];
-      wizardState.cloupePath  = exp ? (exp.cloupe || null) : null;
-      wizardState.meaFlipX = wizardState.meaFlipY = wizardState.spatialFlipX = wizardState.spatialFlipY = false;
-      ['mea-flip-x','mea-flip-y','spatial-flip-x','spatial-flip-y'].forEach(id =>
-        document.getElementById(id).checked = false);
-      wizardState.meaRotation = wizardState.spatialRotation = 0;
-      _updateRotateBtn('mea'); _updateRotateBtn('spatial');
-
-      // Multi-capture support — reset on every experiment change, same
-      // treatment as MEA: an opt-in toggle on Step 1, decided fresh each
-      // time rather than carrying a stale decision from a previously
-      // selected experiment.
-      wizardState.cloupeList      = exp ? (exp.cloupes || []) : [];
-      wizardState.includeCaptureB = false;
-      wizardState.cloupePaths     = [];
-      wizardState.crossCloupeMode = null;
-      wizardState.cloupeAlignFits = [];
-      resetSliceCards();
-      resetMeaEditPen();
-
-      _populateImgSelect(meaSel, exp && exp.mea_image ? [exp.mea_image] : [], defaultMea);
-      _populateImgSelect(spSel,  exp && exp.spatial_image ? [exp.spatial_image] : [], wizardState.spatialPath);
-      _autoMatchBrw();
-      refreshSelectPhotos();
-      _setupSliceCardsUI();
-    });
+  if (!_step1ListenersAttached) {
+    _step1ListenersAttached = true;
 
     meaSel.addEventListener('change', () => {
       wizardState.meaPath = meaSel.value || null;
       resetMeaEditPen();
       _autoMatchBrw();
       refreshSelectPhotos();
+      scheduleAutosave('select');
     });
     spSel.addEventListener('change', () => {
       wizardState.spatialPath = spSel.value || null;
       refreshSelectPhotos();
+      scheduleAutosave('select');
     });
 
     // Extra slice cards' own Flip X/Y listeners are wired individually in
@@ -1084,14 +1091,85 @@ async function loadExperiments() {
         };
         wizardState[map[id]] = e.target.checked;
         refreshSelectPhotos();
+        scheduleAutosave('select');
       });
     });
   }
+}
 
-  // Auto-select the first experiment on initial load
-  if (data.length) {
-    sel.selectedIndex = 1; sel.dispatchEvent(new Event('change'));
-  }
+// Applies one experiment's defaults to Step 1 — the same reset that used to
+// live in exp-select's 'change' handler back when experiment choice was a
+// dropdown on this page. Experiment choice now happens once, on the home
+// page, before /browser/ is ever loaded (see _setExperiment() below), but
+// this reset is still reused whenever Step 1 needs to re-derive an
+// experiment's defaults from scratch — a fresh page load and "back to
+// Step 1 from Review" (goBackToSelectFromReview()) both go through it.
+function _applyExperiment(exp) {
+  const meaSel = document.getElementById('mea-img-select');
+  const spSel  = document.getElementById('spatial-img-select');
+
+  // The MEA panel's visibility (toggled via toggleMeaPanel()) is the source of
+  // truth for whether MEA is actually part of the wizard — wizardState gets a
+  // default meaPath either way (so it's ready if the user turns MEA on later),
+  // but it must stay null while the panel is hidden, or submitSelectStep()
+  // will launch the MEA pipeline the user never opted into.
+  // /api/experiments only returns onboarded experiments (see /onboard/), so
+  // exp.mea_image/exp.spatial_image are the single reference photo the user
+  // already confirmed there — there's no candidate list left to pick from here.
+  const meaVisible = document.getElementById('select-photos').classList.contains('mea-visible');
+  const defaultMea = exp ? (exp.mea_image ?? null) : null;
+  wizardState.expName     = exp ? exp.name : null;
+  wizardState.meaPath     = meaVisible ? defaultMea : null;
+  wizardState.spatialPath = exp ? (exp.spatial_image ?? null) : null;
+  wizardState.brwList     = exp ? (exp.brw || []) : [];
+  wizardState.meaList     = exp && exp.mea_image ? [exp.mea_image] : [];
+  wizardState.cloupePath  = exp ? (exp.cloupe || null) : null;
+  wizardState.meaFlipX = wizardState.meaFlipY = wizardState.spatialFlipX = wizardState.spatialFlipY = false;
+  ['mea-flip-x','mea-flip-y','spatial-flip-x','spatial-flip-y'].forEach(id =>
+    document.getElementById(id).checked = false);
+  wizardState.meaRotation = wizardState.spatialRotation = 0;
+  _updateRotateBtn('mea'); _updateRotateBtn('spatial');
+
+  // Multi-capture support — reset on every experiment change, same
+  // treatment as MEA: an opt-in toggle on Step 1, decided fresh each
+  // time rather than carrying a stale decision from a previously
+  // selected experiment.
+  wizardState.cloupeList      = exp ? (exp.cloupes || []) : [];
+  wizardState.includeCaptureB = false;
+  wizardState.cloupePaths     = [];
+  wizardState.crossCloupeMode = null;
+  wizardState.cloupeAlignFits = [];
+  resetSliceCards();
+  resetMeaEditPen();
+
+  document.getElementById('exp-name-display').textContent = exp ? exp.name : '';
+  _populateImgSelect(meaSel, exp && exp.mea_image ? [exp.mea_image] : [], defaultMea);
+  _populateImgSelect(spSel,  exp && exp.spatial_image ? [exp.spatial_image] : [], wizardState.spatialPath);
+  _autoMatchBrw();
+  refreshSelectPhotos();
+  _setupSliceCardsUI();
+  scheduleAutosave('select');
+}
+
+// Looks up expName in the already-loaded experiment list and applies it —
+// the sole entry point for "which experiment is this wizard page for" now
+// that it's decided once via ?experiment=<name> (see _initFromQueryParams())
+// rather than picked from an in-page dropdown. Returns false (no-op) if
+// expName isn't a known onboarded experiment.
+function _setExperiment(expName) {
+  const exp = _experiments.find(e => e.name === expName);
+  if (!exp) return false;
+  // Flush any pending autosave for whichever experiment wizardState still
+  // describes *before* resetting it below — otherwise the debounced write
+  // would fire later with the new experiment's fresh state but the old
+  // experiment's name already gone from wizardState, silently dropping the
+  // old experiment's actual last edit. In practice this only matters for
+  // goBackToSelectFromReview() re-applying the *same* experiment (a full
+  // page navigation is now the only way to switch experiments), but the
+  // flush is harmless either way.
+  _flushAutosave();
+  _applyExperiment(exp);
+  return true;
 }
 
 // ── Multi-capture slice cards (Step 1) ────────────────────────────────────────
@@ -1158,7 +1236,7 @@ function _buildSliceCard(k, cloupePath) {
   const fxCb = document.createElement('input');
   fxCb.type = 'checkbox';
   fxCb.checked = _sliceFlipX(k);
-  fxCb.addEventListener('change', () => { wizardState.sliceFlipX[k] = fxCb.checked; refreshSelectPhotos(); });
+  fxCb.addEventListener('change', () => { wizardState.sliceFlipX[k] = fxCb.checked; refreshSelectPhotos(); scheduleAutosave('select'); });
   fxLabel.appendChild(fxCb);
   fxLabel.appendChild(document.createTextNode(' Flip X'));
 
@@ -1166,7 +1244,7 @@ function _buildSliceCard(k, cloupePath) {
   const fyCb = document.createElement('input');
   fyCb.type = 'checkbox';
   fyCb.checked = _sliceFlipY(k);
-  fyCb.addEventListener('change', () => { wizardState.sliceFlipY[k] = fyCb.checked; refreshSelectPhotos(); });
+  fyCb.addEventListener('change', () => { wizardState.sliceFlipY[k] = fyCb.checked; refreshSelectPhotos(); scheduleAutosave('select'); });
   fyLabel.appendChild(fyCb);
   fyLabel.appendChild(document.createTextNode(' Flip Y'));
 
@@ -1272,6 +1350,7 @@ function _onSlicePositionChange(oldPos, newPos) {
   _refreshAnchorCard();
   _rebuildSliceCards();
   _persistSliceOrder();
+  scheduleAutosave('select');
 }
 
 // Re-fetches the anchor's (cloupeList[0]) own resolved reference photo and
@@ -1376,6 +1455,7 @@ function toggleSliceCards() {
     _sliceCardEls().forEach(el => el.remove());
     wizardState.sliceFlipX = []; wizardState.sliceFlipY = []; wizardState.sliceRotation = [];
   }
+  scheduleAutosave('select');
 }
 
 function toggleMeaPanel() {
@@ -1400,6 +1480,7 @@ function toggleMeaPanel() {
   }
   resetMeaEditPen();
   refreshSelectPhotos();
+  scheduleAutosave('select');
 }
 
 // Leaving Step 1: if either optional panel was turned on, show Review first
@@ -1946,29 +2027,37 @@ function startExploreStep() {
   document.getElementById('bg-panel').classList.remove('open');
   resetBgTransform(false);
   loadBgImageList();
+
+  // Baseline 'explore'-stage snapshot the moment Explore is actually
+  // reached, even before any interaction — captures alignMethod/
+  // crossCloupeMode/etc. from wizardState, which by this point already
+  // reflects whatever Step 2/chain-align decided. If this call fires as
+  // part of restoreSessionState()'s own resume flow, the debounce timer
+  // simply gets superseded by _finishSessionRestore()'s later autosave
+  // calls (e.g. via computeLassoSelections()) once the real saved explore.*
+  // fields are applied — no stale/premature write actually lands.
+  scheduleAutosave('explore');
 }
 
-function restartWizard() {
+// Steps back from Explore to whichever stage last ran before it on this
+// run's actual path — pipeline-view if MEA alignment was included,
+// cloupe-align-view if extra slices were (and MEA wasn't), otherwise
+// select-view directly (the one case Explore is reached with no
+// intermediate stage at all — see submitSelectStep()). Deliberately does
+// NOT reset wizardState, re-sync Step 1's panel toggles, or re-run
+// _setExperiment() — this is "let me reconsider what I just did," not
+// "start over": whichever view this lands on still has its own last
+// rendered content, and repeated Back clicks are how the user walks all the
+// way back to select-view to change something further back.
+function goBackFromExplore() {
   stopTimePlay();
-  stopPipeAnimation();
   stopExpAnimation();
-  stopAllCloupeAlignAnims();
-  wizardState.alignMethod = 'snug';
-  document.getElementById('explore-view').classList.remove('active');
-  document.getElementById('pipeline-view').classList.remove('active');
-  document.getElementById('cloupe-align-view').classList.remove('active');
-  document.getElementById('review-view').classList.remove('active');
-  document.getElementById('select-view').classList.add('active');
-  // Collapse MEA / slice-card panels back to default
-  const photos = document.getElementById('select-photos');
-  const meaBtn = document.getElementById('mea-toggle-btn');
-  photos.classList.remove('mea-visible');
-  if (meaBtn) { meaBtn.textContent = '+ Add MEA alignment'; meaBtn.classList.remove('mea-on'); }
-  resetSliceCards();
-  const sel = document.getElementById('exp-select');
-  if (sel.options.length > 1) {
-    sel.selectedIndex = 1;
-    sel.dispatchEvent(new Event('change'));
+  if (wizardState.meaPath) {
+    _showStep('pipeline-view');
+  } else if (wizardState.includeCaptureB) {
+    _showStep('cloupe-align-view');
+  } else {
+    _showStep('select-view');
   }
 }
 
@@ -2599,6 +2688,7 @@ function onZSliceChange() {
   renderProjectedCanvas();
   renderSpatialCanvas();
   if (_hasAnyLassoDrawn()) computeLassoSelections();
+  else scheduleAutosave('explore');  // computeLassoSelections() already schedules its own when it runs
 }
 
 function sizeSpatialCanvas() {
@@ -2900,6 +2990,7 @@ function onProjWheel(e) {
   expProjPanX = cx - c.width  / 2 - (wx - expSpatialW / 2) * sc;
   expProjPanY = cy - c.height / 2 - (wy - expSpatialH / 2) * sc;
   renderProjectedCanvas();
+  scheduleAutosave('explore');
 }
 
 function onProjMouseDown(e) {
@@ -2934,9 +3025,15 @@ function _finishLasso() {
 }
 
 function onProjMouseUp(e) {
+  // Capture before clearing — _finishLasso() already schedules its own
+  // autosave (via computeLassoSelections()), so only the plain-pan case
+  // needs one here; a pointer-up with neither in progress (e.g. a stray
+  // click) shouldn't reset the debounce timer for nothing.
+  const wasPanning = !!_projDragPrev;
   _projDragPrev = null;
   _bgDragPrev = null;
   if (_lassoDragging) _finishLasso();
+  else if (wasPanning) scheduleAutosave('explore');
 }
 
 function _findNearestInProj(cx, cy, worldThresh) {
@@ -3061,13 +3158,14 @@ function onBgImgSelect() {
   expBgSrc = path || null;
   expBgImg = null;
   resetBgTransform(false);
-  if (!path) { renderProjectedCanvas(); return; }
+  if (!path) { renderProjectedCanvas(); scheduleAutosave('explore'); return; }
   const img = new Image();
   img.onload = () => {
     expBgImg      = img;
     expBgNaturalW = img.naturalWidth;
     expBgNaturalH = img.naturalHeight;
     renderProjectedCanvas();
+    scheduleAutosave('explore');
   };
   img.src = '/img?path=' + encodeURIComponent(path);
 }
@@ -3082,6 +3180,7 @@ function onBgTransformChange() {
   document.getElementById('bg-rot-val').textContent     = expBgRotDeg.toFixed(0) + '°';
   document.getElementById('bg-opacity-val').textContent = Math.round(expBgOpacity * 100) + '%';
   renderProjectedCanvas();
+  scheduleAutosave('explore');
 }
 
 function onBgMoveModeChange() {
@@ -3106,7 +3205,7 @@ function resetBgTransform(doRender = true) {
   if (scaleVal) scaleVal.textContent = '1.00×';
   if (rotVal)   rotVal.textContent   = '0°';
   if (opVal)    opVal.textContent    = '60%';
-  if (doRender) renderProjectedCanvas();
+  if (doRender) { renderProjectedCanvas(); scheduleAutosave('explore'); }
 }
 
 // ── Lasso tool ───────────────────────────────────────────────────────────────
@@ -3196,6 +3295,7 @@ function toggleMaskOutlines() {
   renderProjectedCanvas();
   renderExpCanvas();
   renderSpatialCanvas();
+  scheduleAutosave('explore');
 }
 
 function setLassoTarget(t) {
@@ -3302,6 +3402,7 @@ function computeLassoSelections() {
 
   renderProjectedCanvas();
   renderLassoSidebar();
+  scheduleAutosave('explore');
 }
 
 function clearLasso() {
@@ -3313,6 +3414,7 @@ function clearLasso() {
   setLassoTarget(null);
   renderProjectedCanvas();
   renderLassoSidebar();
+  scheduleAutosave('explore');
 }
 
 function _clusterBreakdown(spots, containerEl) {
@@ -3649,6 +3751,76 @@ function serializeSessionState() {
   };
 }
 
+// ── Continuous autosave ────────────────────────────────────────────────
+// Persists the exact same recipe serializeSessionState() already builds for
+// the manual "Save Session" download — just POSTed server-side, per
+// experiment, debounced ~1.5s after the last change, instead of requiring
+// an explicit click + remembering a downloaded file. The manual Save/Load
+// Session buttons are untouched and still work exactly as before; this is
+// additive, not a replacement.
+//
+// `stage` is passed explicitly by every call site rather than inferred from
+// which fields happen to be populated — 'select' for Step 1 progress
+// (before alignment is confirmed/Explore is reached), 'explore' once
+// Explore has actually been entered. See browser.py's load_session()/
+// save_session() for the server-side half, and _resumeToSelectStep()/
+// restoreSessionState() for how each stage gets resumed.
+// _autosaveStage is tracked alongside the timer (not just captured inside
+// the setTimeout closure) so _flushAutosave() can fire early — with the
+// right stage — when the experiment is about to change. Without this, a
+// pending debounced write for experiment A would fire *after* Step 1 has
+// already reset wizardState to experiment B, silently saving B's fresh
+// state under A's session file instead of A's actual last edit (fetch
+// inside the timeout always reads wizardState.expName live, at fire time).
+let _autosaveTimer = null;
+let _autosaveStage  = null;
+
+function scheduleAutosave(stage) {
+  if (!wizardState.expName) return;  // nothing to key the save on yet
+  _autosaveStage = stage;
+  clearTimeout(_autosaveTimer);
+  _autosaveTimer = setTimeout(_flushAutosave, 1500);
+}
+
+// Sends whatever autosave is currently pending immediately, using
+// wizardState as it stands right now — called both by the debounce timer
+// itself and explicitly by _setExperiment(), right before it resets
+// wizardState to a newly-applied experiment.
+// Returns the in-flight fetch (or an already-resolved promise if there was
+// nothing pending) — saveAndExit() below awaits it so a "leave now" click
+// can't race its own save against the navigation that follows.
+function _flushAutosave() {
+  clearTimeout(_autosaveTimer);
+  _autosaveTimer = null;
+  if (!wizardState.expName || !_autosaveStage) return Promise.resolve();
+  const stage = _autosaveStage;
+  _autosaveStage = null;
+  return fetch('/api/session/' + encodeURIComponent(wizardState.expName), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...serializeSessionState(), stage }),
+  }).catch(() => {});  // best-effort — a failed autosave shouldn't interrupt the user with an alert
+}
+
+// The "← All experiments" exit affordance every wizard view carries in its
+// topbar — leaving the wizard should never require clicking "← Back"
+// repeatedly just to reach the home page. Review/cloupe-align/pipeline
+// don't otherwise trigger their own autosave (only Step 1 and Explore
+// interactions do — see scheduleAutosave() call sites), so this forces one
+// last save of wherever wizardState currently stands before navigating away,
+// tagged 'explore' if Explore has actually been reached, else 'select' (the
+// only two stages resume targets — see _initFromQueryParams()). That means
+// leaving mid-review/cloupe-align/pipeline resumes back at Step 1 with every
+// choice made there intact, not exactly mid-step — an acceptable trade,
+// since those stages re-run their own (idempotent) computation on re-entry
+// anyway rather than resuming a frozen snapshot of it.
+async function saveAndExit() {
+  const stage = document.getElementById('explore-view').classList.contains('active') ? 'explore' : 'select';
+  scheduleAutosave(stage);
+  await _flushAutosave();
+  location.href = '/';
+}
+
 function downloadSessionState() {
   if (!wizardState.expName) { showLassoToast('nothing to save yet'); return; }
   const state = serializeSessionState();
@@ -3700,9 +3872,9 @@ function restoreSessionState(saved) {
   }
   Object.assign(wizardState, saved.wizardState);
 
-  // Jump straight to the explore view, same DOM state restartWizard()
-  // produces in reverse — see startExploreStep()'s "#explore-view.active"
-  // CSS rule and the shared ".wizard-view.active" one for the other steps.
+  // Jump straight to the explore view, same DOM state _showStep() produces
+  // in reverse — see startExploreStep()'s "#explore-view.active" CSS rule
+  // and the shared ".wizard-view.active" one for the other steps.
   document.querySelectorAll('.wizard-view').forEach(el => el.classList.remove('active'));
   document.getElementById('explore-view').classList.add('active');
 
@@ -3712,6 +3884,66 @@ function restoreSessionState(saved) {
     () => expSpots !== null && (!wizardState.meaPath || expElecSp !== null),
     () => _finishSessionRestore(saved),
   );
+}
+
+// Resume progress that never reached Explore (saved with stage:'select') —
+// applies that experiment's fresh defaults first (so every default it
+// populates — photo lists, flip/rotation resets, the "+ Add extra spatial
+// slices"/"+ Add MEA alignment" toggle visibility — happens exactly as a
+// fresh Step 1 visit would), then overlays the saved wizardState fields on
+// top, then re-syncs the DOM controls _setExperiment() just reset back to
+// defaults. Deliberately does NOT call submitSelectStep()/startReviewStep()
+// or touch /pipeline_stream — unlike restoreSessionState()'s Explore case
+// there's no expensive computation to silently replay; the user re-triggers
+// alignment explicitly, same as any normal Step 1 visit.
+function _resumeToSelectStep(saved) {
+  const expName = saved.wizardState && saved.wizardState.expName;
+  if (!expName || !_setExperiment(expName)) return;
+
+  Object.assign(wizardState, saved.wizardState);
+  document.getElementById('exp-name-display').textContent = wizardState.expName || '';
+
+  const syncFlipControls = () => {
+    ['mea-flip-x','mea-flip-y','spatial-flip-x','spatial-flip-y'].forEach(id => {
+      const map = { 'mea-flip-x':'meaFlipX', 'mea-flip-y':'meaFlipY', 'spatial-flip-x':'spatialFlipX', 'spatial-flip-y':'spatialFlipY' };
+      document.getElementById(id).checked = wizardState[map[id]];
+    });
+    _updateRotateBtn('mea');
+    _updateRotateBtn('spatial');
+
+    const photos = document.getElementById('select-photos');
+    if (wizardState.includeCaptureB) {
+      photos.classList.add('captureb-visible');
+      const bBtn = document.getElementById('captureb-toggle-btn');
+      bBtn.textContent = '− Remove extra spatial slices';
+      bBtn.classList.add('captureb-on');
+      document.getElementById('spatial-header-label').textContent = 'Spatial - Slice 1';
+      _rebuildSliceCards();
+    }
+    if (wizardState.meaPath) {
+      photos.classList.add('mea-visible');
+      const mBtn = document.getElementById('mea-toggle-btn');
+      mBtn.textContent = '− Remove MEA alignment';
+      mBtn.classList.add('mea-on');
+    }
+    refreshSelectPhotos();
+  };
+
+  // _setupSliceCardsUI() (triggered by _setExperiment() above, for
+  // multi-capture experiments only) asynchronously fetches the anchor's
+  // default reference photo and overwrites wizardState.spatialPath with it
+  // — a real race against the Object.assign overlay above, since that fetch
+  // resolves after this function's synchronous body has already returned.
+  // Re-apply the saved value + re-sync once more, after that fetch has had
+  // time to land, so the restored choice (not the fresh default) wins.
+  syncFlipControls();
+  if (wizardState.cloupeList.length >= 2) {
+    setTimeout(() => {
+      wizardState.spatialPath = saved.wizardState.spatialPath;
+      syncFlipControls();
+    }, 400);
+  }
+  showLassoToast('Resumed — Step 1');
 }
 
 function _finishSessionRestore(saved) {
@@ -3755,6 +3987,14 @@ function _finishSessionRestore(saved) {
     showLassoToast('Session restored');
   };
 
+  // Explore's small "MEA -> Spatial Alignment" preview panel is normally
+  // populated by initManualAlign() during the Step 2 pipeline stream — a
+  // resumed session skips that stream entirely (jumps straight into
+  // Explore), so without this fetch the panel just sits empty. Runs
+  // independently of afterAlign() below — purely decorative, so a failure
+  // here shouldn't block anything else from restoring.
+  _restoreAlignmentAnimation(saved);
+
   // Manual alignment is the one piece that isn't reproduced just by
   // reloading the same files/flips — restore the 4 numbers into manualAlign
   // (so _manualAlignQs() picks them up, and the Step 2 pipe-view slider UI
@@ -3779,6 +4019,29 @@ function _finishSessionRestore(saved) {
   } else {
     afterAlign();
   }
+}
+
+function _restoreAlignmentAnimation(saved) {
+  if (!wizardState.meaPath || !wizardState.spatialPath) return;
+  const flipQs = `&mea_rotation=${wizardState.meaRotation}&mea_flip_x=${wizardState.meaFlipX?'1':'0'}&mea_flip_y=${wizardState.meaFlipY?'1':'0'}` +
+                 `&spatial_rotation=${wizardState.spatialRotation}&spatial_flip_x=${wizardState.spatialFlipX?'1':'0'}&spatial_flip_y=${wizardState.spatialFlipY?'1':'0'}`;
+  const isManual = wizardState.alignMethod === 'manual' && saved.manualAlign;
+  const methodQs = isManual
+    ? `&align_method=manual&manual_angle=${saved.manualAlign.angle}&manual_scale_t1=${saved.manualAlign.scaleT1}` +
+      `&manual_canvas_tx=${saved.manualAlign.canvasTx}&manual_canvas_ty=${saved.manualAlign.canvasTy}`
+    : `&align_method=${wizardState.alignMethod || 'snug'}`;
+  fetch(`/api/alignment_animation?mea=${encodeURIComponent(wizardState.meaPath)}` +
+        `&spatial=${encodeURIComponent(wizardState.spatialPath)}${flipQs}${methodQs}`)
+    .then(r => r.json())
+    .then(d => {
+      if (d.error) return;
+      manualAlign.meaPhotoSrc = d.mea_photo;
+      manualAlign.spatialPhotoSrc = d.spatial_photo;
+      if (isManual) manualAlign.lastManualAnim = d.alignment;
+      else manualAlign.snugAnim = d.alignment;
+      _syncExploreAnimToMethod();
+    })
+    .catch(() => {});
 }
 
 // Restores background image + its transform in one atomic step — deliberately
@@ -4113,4 +4376,27 @@ function clearTraceChart() {
   if (expDetailMode === 'trace') setDetailMode(null);
 }
 
-loadExperiments();
+// Entry point. Reads ?experiment=<name>&resume=1 (set by the home page's
+// per-experiment resume links) to jump straight to wherever that
+// experiment's saved progress left off. Experiment choice happens once, on
+// the home page, before this page ever loads — there's no in-page fallback
+// for picking one, so a missing/unknown ?experiment= sends the user back
+// there rather than leaving Step 1 blank with no way to fill it in.
+async function _initFromQueryParams() {
+  await loadExperiments();
+  const params = new URLSearchParams(location.search);
+  const expName = params.get('experiment');
+  if (!expName || !_experiments.some(e => e.name === expName)) {
+    location.replace('/');
+    return;
+  }
+  if (params.get('resume') === '1') {
+    const saved = await fetch('/api/session/' + encodeURIComponent(expName))
+      .then(r => r.ok ? r.json() : null)
+      .catch(() => null);
+    if (saved && saved.stage === 'explore') { restoreSessionState(saved); return; }
+    if (saved && saved.stage === 'select')  { _resumeToSelectStep(saved); return; }
+  }
+  _setExperiment(expName);
+}
+_initFromQueryParams();

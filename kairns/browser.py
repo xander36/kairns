@@ -379,6 +379,56 @@ def update_onboarding_reference(root: Path, exp_name: str, old_image: str, new_i
         _manifest_path(exp_dir).write_text(json.dumps(manifest))
 
 
+# ── session persistence ──────────────────────────────────────────────────
+#
+# Separate from the onboarding manifest above by design — onboarding is a
+# rarely-changed, carefully-confirmed decision; this is a continuously
+# autosaved, frequently-rewritten blob (see browser.js's scheduleAutosave()).
+# Mixing the two into one file would mean a bug in autosave could corrupt
+# the onboarding decisions too.
+
+_SESSION_NAME = ".kairns_session.json"
+
+
+def _session_path(exp_dir: Path) -> Path:
+    return exp_dir / _SESSION_NAME
+
+
+def load_session(root: Path, exp_name: str) -> dict | None:
+    """Raw saved session dict — the exact shape browser.js's
+    serializeSessionState() produces, plus a top-level "stage" field
+    ("select" | "explore") the frontend adds before POSTing. Returns None if
+    no session file exists or it's unparseable (e.g. hand-edited into
+    garbage), rather than a defaulted skeleton — unlike the onboarding
+    manifest, this module doesn't own or interpret this schema (the
+    frontend's SESSION_FILE_VERSION does); this is a dumb store."""
+    p = _session_path((root / exp_name).resolve())
+    if not p.exists():
+        return None
+    try:
+        return json.loads(p.read_text())
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def save_session(root: Path, exp_name: str, payload: dict) -> None:
+    """Overwrites this experiment's session file with payload as-is —
+    already JSON-serializable, no interpretation of its internal shape. The
+    only boundary enforced is that exp_name resolves to a real directory
+    under root, same as every other path field in this API."""
+    exp_dir = (root / exp_name).resolve()
+    if not exp_dir.is_dir():
+        raise ValueError(f"no such experiment directory: {exp_name!r}")
+    _session_path(exp_dir).write_text(json.dumps(payload))
+
+
+def delete_session(root: Path, exp_name: str) -> None:
+    """Explicit progress reset. No-ops if there's nothing to delete."""
+    p = _session_path((root / exp_name).resolve())
+    if p.exists():
+        p.unlink()
+
+
 def _is_onboarded(exp: dict, manifest: dict) -> bool:
     """An experiment is onboarded once every dense data type it actually has
     has a confirmed, still-existing reference photo:
@@ -402,14 +452,22 @@ def _is_onboarded(exp: dict, manifest: dict) -> bool:
 
 def onboarding_status(root: Path | None = None) -> list[dict]:
     """find_experiments()'s output, each entry additionally annotated with
-    its current manifest (possibly all-None) and onboarded status. Feeds the
-    onboarding page — reuses find_experiments()'s candidate lists directly
-    rather than re-deriving them."""
+    its current manifest (possibly all-None), onboarded status, and saved-
+    session progress (session_stage: "select" | "explore" | None,
+    session_saved_at: ISO timestamp or None). Feeds both the onboarding page
+    (manifest/onboarded) and the landing page's per-experiment status
+    (session_stage/session_saved_at) — reuses find_experiments()'s candidate
+    lists directly rather than re-deriving them."""
     root = root or ROOT
     out = []
     for exp in find_experiments(root):
         manifest = _load_manifest(root / exp["name"])
-        out.append({**exp, "manifest": manifest, "onboarded": _is_onboarded(exp, manifest)})
+        session = load_session(root, exp["name"])
+        out.append({
+            **exp, "manifest": manifest, "onboarded": _is_onboarded(exp, manifest),
+            "session_stage": session.get("stage") if session else None,
+            "session_saved_at": session.get("savedAt") if session else None,
+        })
     return out
 
 
@@ -780,6 +838,61 @@ def save_manual_alignment(mea_path: Path, spatial_path: Path,
     )
     entry["alignments"]["manual"] = alignment
     return alignment
+
+
+def get_alignment_animation(mea_path: Path, spatial_path: Path,
+                             mea_rotation: int, mea_flip_x: bool, mea_flip_y: bool,
+                             spatial_rotation: int, spatial_flip_x: bool, spatial_flip_y: bool,
+                             method: str = "snug",
+                             manual_params: tuple[float, float, float, float] | None = None) -> dict:
+    """Rebuilds just the small alignment-preview animation (mea_photo,
+    spatial_photo, anim dict) for one already-decided method, without
+    re-running the full step-by-step segmentation stream serve_pipeline_data_stream
+    yields. Used to repopulate Explore's "MEA -> Spatial Alignment" panel when a
+    saved session is resumed straight into Explore — the pipeline view (the only
+    place that normally produces this data) is never revisited on that path.
+
+    Reuses this worker's _align_cache entry when resident (same-process resume),
+    else recomputes masks fresh — same cache-miss fallback as save_manual_alignment,
+    since "the pipeline ran at some point" and "this worker still has it cached"
+    aren't the same thing (multiple gunicorn workers, independent memory).
+
+    manual_params (angle, scale_t1, canvas_tx, canvas_ty) is required iff
+    method == "manual" — those 4 numbers are client-held state (see
+    save_manual_alignment's docstring), never derivable from the cache alone.
+    """
+    key = _align_cache_key(mea_path, spatial_path, mea_rotation, mea_flip_x, mea_flip_y,
+                            spatial_rotation, spatial_flip_x, spatial_flip_y)
+    entry = _align_cache.get(key)
+    mea_img = _load_flipped(mea_path, mea_rotation, mea_flip_x, mea_flip_y).convert("RGB")
+    spatial_img = _load_flipped(spatial_path, spatial_rotation, spatial_flip_x, spatial_flip_y).convert("RGB")
+    if entry is None:
+        mea_mask = compute_mask(mea_img, image_type="mea") > 0.5
+        spatial_mask = compute_mask(spatial_img, image_type="spatial") > 0.5
+        entry = {"mea_mask": mea_mask, "spatial_mask": spatial_mask, "alignments": {}}
+        _cache_put(_align_cache, key, entry)
+    mea_mask, spatial_mask = entry["mea_mask"], entry["spatial_mask"]
+
+    if method == "manual":
+        if manual_params is None:
+            raise ValueError("manual_params required when method='manual'")
+        alignment = manual_alignment_from_canvas(mea_mask, spatial_mask, *manual_params)
+        entry["alignments"]["manual"] = alignment
+    else:
+        alignment = entry["alignments"].get(method)
+        if alignment is None:
+            alignment = _find_alignment_gpa(mea_mask, spatial_mask) if method == "gpa" else _find_alignment(mea_mask, spatial_mask)
+            entry["alignments"][method] = alignment
+
+    _, _, mea_photo, spatial_photo, anims = get_animation_data(
+        mea_img, spatial_img, mea_mask=mea_mask, spatial_mask=spatial_mask,
+        alignments={method: alignment},
+    )
+    return {
+        "mea_photo": _rgba_b64(mea_photo),
+        "spatial_photo": _rgba_b64(spatial_photo),
+        "alignment": anims[method],
+    }
 
 
 def serve_pipeline_data_stream(mea_path: Path | None, spatial_path: Path,

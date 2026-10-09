@@ -422,7 +422,7 @@ def api_manual_alignment():
         abort(400)
     mea_path, spatial_path = _vp(mea_rel, spatial_rel)
 
-    angle_out, scale_out, _tx, _ty, fit = _b.save_manual_alignment(
+    angle_out, scale_out, tx_out, ty_out, fit = _b.save_manual_alignment(
         mea_path, spatial_path,
         _rotation_val(body.get("mea_rotation")), bool(body.get("mea_flip_x")), bool(body.get("mea_flip_y")),
         _rotation_val(body.get("spatial_rotation")), bool(body.get("spatial_flip_x")), bool(body.get("spatial_flip_y")),
@@ -432,7 +432,42 @@ def api_manual_alignment():
         "fit": round(fit, 3),
         "rot_deg": round(math.degrees(angle_out), 1),
         "scale_raw": round(scale_out, 4),
+        "tx": round(tx_out, 1),
+        "ty": round(ty_out, 1),
     })
+
+
+@kairns.route("/api/alignment_animation")
+def api_alignment_animation():
+    """mea_photo/spatial_photo/alignment for Explore's small "MEA -> Spatial
+    Alignment" preview panel, for one already-decided method — used when a
+    saved session resumes straight into Explore (see restoreSessionState()
+    in browser.js), since the pipeline view that normally produces this data
+    is never revisited on that path. Deliberately GET + query params
+    (mirrors /api/electrode_spatial_coords), not the pipeline_stream POST —
+    this reuses cached masks when resident and skips the per-step
+    segmentation images entirely, so it's cheap enough to call on demand."""
+    paths = _vp(request.args.get("mea", ""), request.args.get("spatial", ""))
+    align_method = request.args.get("align_method", "snug")
+
+    manual_params = None
+    if align_method == "manual":
+        try:
+            manual_params = tuple(float(request.args[k]) for k in
+                                   ("manual_angle", "manual_scale_t1", "manual_canvas_tx", "manual_canvas_ty"))
+        except (KeyError, ValueError):
+            return jsonify({"error": "manual alignment requires manual_angle/manual_scale_t1/manual_canvas_tx/manual_canvas_ty"}), 400
+
+    try:
+        data = _b.get_alignment_animation(
+            paths[0], paths[1],
+            _rotation_arg("mea_rotation"), _flip_arg("mea_flip_x"), _flip_arg("mea_flip_y"),
+            _rotation_arg("spatial_rotation"), _flip_arg("spatial_flip_x"), _flip_arg("spatial_flip_y"),
+            method=align_method, manual_params=manual_params,
+        )
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify(data)
 
 
 @kairns.route("/api/cloupe_spots")
@@ -735,4 +770,41 @@ def api_cloupe_order():
     if not isinstance(cloupe_order, list):
         return jsonify({"error": "cloupe_order must be an array."}), 400
     _b.set_cloupe_order(_DATA_ROOT, exp_name, cloupe_order)
+    return jsonify({"ok": True})
+
+
+# ── per-experiment session persistence ───────────────────────────────────
+# Continuously autosaved analysis progress (see browser.js's
+# scheduleAutosave()) — separate from onboarding's own manifest routes
+# above. exp_name is a URL segment here rather than a JSON body field (GET
+# has no body); Werkzeug's default converter already rejects "/", so this
+# composes safely with browser.py's own root-relative boundary check in
+# _session_path (same pattern as _manifest_path).
+
+@kairns.route("/api/session/<exp_name>", methods=["GET"])
+def api_session_get(exp_name):
+    if not _EXP_NAME_RE.match(exp_name):
+        return jsonify({"error": "Invalid experiment name."}), 400
+    return jsonify(_b.load_session(_DATA_ROOT, exp_name))
+
+
+@kairns.route("/api/session/<exp_name>", methods=["POST"])
+def api_session_save(exp_name):
+    if not _EXP_NAME_RE.match(exp_name):
+        return jsonify({"error": "Invalid experiment name."}), 400
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "Body must be a JSON object."}), 400
+    try:
+        _b.save_session(_DATA_ROOT, exp_name, body)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 404
+    return jsonify({"ok": True})
+
+
+@kairns.route("/api/session/<exp_name>", methods=["DELETE"])
+def api_session_delete(exp_name):
+    if not _EXP_NAME_RE.match(exp_name):
+        return jsonify({"error": "Invalid experiment name."}), 400
+    _b.delete_session(_DATA_ROOT, exp_name)
     return jsonify({"ok": True})

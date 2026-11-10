@@ -75,7 +75,16 @@ input[type=range] { accent-color: var(--accent); cursor: pointer; }
 }
 
 /* ── select view (Step 1) ── */
-.select-controls { display: flex; align-items: center; gap: 10px; }
+/* Sticky (not just top-of-page) so "← All experiments" stays reachable
+   without scrolling back up — .wizard-view is the scrolling container
+   (overflow-y: auto), same reasoning as .exp-topbar's sticky positioning
+   in Explore below. top: 0 pins it at the scrollport's own top edge; the
+   background covers the content that scrolls underneath it. */
+.select-controls {
+  display: flex; align-items: center; gap: 10px;
+  position: sticky; top: 0; z-index: 2; align-self: stretch;
+  padding: 10px 0; background: var(--bg);
+}
 .exp-name-label { font-size: 0.8rem; color: var(--text-dim); white-space: nowrap; }
 .exp-name-label strong { color: var(--text); font-weight: 700; }
 /* Same amber warning language as #lasso-clip-warning/#lasso-toast elsewhere
@@ -181,6 +190,10 @@ input[type=range] { accent-color: var(--accent); cursor: pointer; }
 .pipe-topbar {
   flex-shrink: 0; display: flex; align-items: center; gap: 12px; width: 100%;
   padding: 8px 14px; background: var(--surf); border-bottom: 1px solid var(--line);
+  /* Sticky so "← All experiments" stays reachable without scrolling back up
+     — .wizard-view (this bar's parent) is the scrolling container, same
+     reasoning as .select-controls above and .exp-topbar in Explore. */
+  position: sticky; top: 0; z-index: 2;
 }
 .pipe-title { font-size: 0.82rem; color: var(--muted); flex: 1; text-align: center; letter-spacing: 0.06em; text-transform: uppercase; }
 
@@ -442,6 +455,29 @@ input[type=range] { accent-color: var(--accent); cursor: pointer; }
 .bg-panel-lbl span:last-child { color: var(--accent); font-variant-numeric: tabular-nums; text-transform: none; letter-spacing: normal; font-family: var(--font-mono); }
 .bg-panel input[type=range] { width: 100%; }
 .bg-panel-check { font-size: 0.68rem; color: var(--text-dim); display: flex; align-items: center; gap: 5px; cursor: pointer; }
+
+/* Numeric alignment report panel — floating overlay in the opposite corner
+   of the projected canvas from .bg-panel, showing the exact rotation/scale/
+   translation/fit numbers behind this experiment's alignment(s). */
+.report-panel {
+  display: none; position: absolute; top: 8px; left: 8px; z-index: 4;
+  max-width: min(92%, 460px); background: rgba(18,18,42,0.94); border: 1px solid var(--line);
+  border-radius: var(--radius-md); padding: 10px 12px; gap: 8px; flex-direction: column;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.5);
+}
+.report-panel.open { display: flex; }
+.report-panel-head {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted);
+}
+.report-panel-body { font-size: 0.68rem; color: var(--text-dim); max-height: 260px; overflow: auto; }
+.report-panel-body table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.report-panel-body th, .report-panel-body td {
+  text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); white-space: nowrap;
+}
+.report-panel-body th { color: var(--muted); font-weight: 600; font-size: 0.6rem; text-transform: uppercase; letter-spacing: 0.06em; }
+.report-panel-body .report-kind { color: var(--accent); }
+.report-panel-body .report-empty { color: var(--muted); padding: 6px 0; }
 
 /* Lasso sidebar — persistent narrow rail on the far left of the explore view */
 #exp-lasso-sidebar {

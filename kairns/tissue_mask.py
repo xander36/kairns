@@ -638,6 +638,44 @@ def mat_off_from_alignment(alignment: tuple, mask_from: np.ndarray, mask_to: np.
     return mat, off
 
 
+def alignment_numbers(alignment: tuple) -> dict:
+    """Convert a raw (angle, scale, tx, ty, fit) tuple — the shared return
+    convention of _find_alignment/_find_alignment_gpa/manual_alignment_from_canvas
+    — into the human-facing numbers a results report shows: rotation in
+    degrees rather than radians, scale/tx/ty as-is, and fit restated as a
+    percentage alongside the raw 0-1 score. Centralised here since routes.py,
+    the cloupe chain report, and align_electrodes_to_spatial's debug output
+    all want the same conversion applied to the same tuple shape."""
+    angle, scale, tx, ty, fit = alignment
+    return {
+        "rotation_deg": round(float(np.degrees(angle)), 2),
+        "scale": round(float(scale), 4),
+        "translation_x": round(float(tx), 1),
+        "translation_y": round(float(ty), 1),
+        "fit": round(float(fit), 4),
+        "fit_pct": round(float(fit) * 100, 1),
+    }
+
+
+def decompose_similarity_numbers(mat: np.ndarray, off: np.ndarray) -> dict:
+    """rotation/scale/translation numbers for a plain (mat, off) similarity
+    transform, as produced by compose_similarity's chained result — a
+    different translation convention than alignment_numbers' tx/ty (which
+    are *extra* offset on top of automatic centroid-alignment): here off is
+    the literal (y, x) translation term of point -> mat @ point + off, and
+    there's no associated fit score since fit doesn't compose across a chain
+    (see the module-level note above _find_alignment on why per-pair fit
+    scores stay separate rather than being collapsed into one number)."""
+    scale = float(np.hypot(mat[0, 0], mat[1, 0]))
+    angle = float(np.arctan2(mat[0, 1], mat[0, 0]))
+    return {
+        "rotation_deg": round(float(np.degrees(angle)), 2),
+        "scale": round(scale, 4),
+        "translation_x": round(float(off[1]), 1),
+        "translation_y": round(float(off[0]), 1),
+    }
+
+
 def compose_similarity(mat1: np.ndarray, off1: np.ndarray, mat2: np.ndarray, off2: np.ndarray):
     """Compose two similarity transforms applied in sequence: point -> f1 ->
     f2. f1(p) = mat1 @ p + off1; f2(q) = mat2 @ q + off2. Returns (mat, off)
@@ -990,6 +1028,9 @@ def align_electrodes_to_spatial(
     ys_s, xs_s = np.where(spatial_mask)
     debug = {
         "scale": round(float(scale), 4),
+        "rotation_deg": round(float(np.degrees(angle)), 2),
+        "tx": round(float(tx), 1), "ty": round(float(ty), 1),
+        "fit_pct": round(float(fit) * 100, 1),
         "mea_mask_w": round(x1 - x0, 1), "mea_mask_h": round(y1 - y0, 1),
         "spatial_mask_w": round(float(xs_s.max() - xs_s.min()), 1),
         "spatial_mask_h": round(float(ys_s.max() - ys_s.min()), 1),

@@ -56,6 +56,7 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
 .data-dir-status{font-size:11px;color:var(--muted);margin-top:8px;min-height:1.3em}
 .data-dir-status.ok{color:var(--success)}
 .data-dir-status.err{color:var(--error)}
+.report-all-row{display:flex;justify-content:flex-end;margin-bottom:14px}
 </style>
 </head>
 <body>
@@ -73,6 +74,13 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
       <button class="btn btn-small" id="data-dir-browse-btn" style="display:none">Browse&hellip;</button>
     </div>
     <div class="data-dir-status" id="data-dir-status"></div>
+  </div>
+
+  <div class="report-all-row">
+    <a class="btn btn-small" href="/api/alignment_report_all/csv" download
+       title="One CSV covering every experiment with a saved session — MEA↔Spatial and ST-to-ST chain rotation/scale/translation/fit numbers">
+      Export alignment report — all experiments (CSV)
+    </a>
   </div>
 
   <div class="list" id="exp-list">Loading&hellip;</div>
@@ -113,7 +121,7 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || 'Failed to save.');
       input.value = data.path;
-      setStatus('Saved ✓', 'ok');
+      setStatus('Saved', 'ok');
     } catch (err) {
       setStatus(err.message, 'err');
     }
@@ -126,7 +134,7 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || 'Failed to browse.');
       input.value = data.path;
-      setStatus(data.cancelled ? '' : 'Saved ✓', data.cancelled ? '' : 'ok');
+      setStatus(data.cancelled ? '' : 'Saved', data.cancelled ? '' : 'ok');
     } catch (err) {
       setStatus(err.message, 'err');
     }

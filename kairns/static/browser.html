@@ -21,7 +21,7 @@
     <button class="btn btn-link" onclick="saveAndExit()" title="Save progress and return to the experiment list">&larr; All experiments</button>
     <span class="exp-name-label">Experiment: <strong id="exp-name-display"></strong></span>
     <label class="btn btn-link" for="session-load-input-step1"
-           title="Skip the wizard and restore a previously saved session file directly">📂 Load Session</label>
+           title="Skip the wizard and restore a previously saved session file directly">Load Session</label>
     <input type="file" id="session-load-input-step1" accept="application/json" class="visually-hidden-input" onchange="loadSessionFile(this)">
   </div>
 
@@ -92,20 +92,20 @@
       </div>
       <div class="mea-edit-toolbar" id="mea-edit-toolbar">
         <button class="btn btn-small" id="mea-edit-toggle-btn" onclick="toggleMeaEditPen()" type="button"
-                title="Draw over a faint or ambiguous tissue boundary to help segmentation find the real edge — an unclear edge can pull in background and shift the whole alignment">✎ Sharpen edges</button>
+                title="Draw over a faint or ambiguous tissue boundary to help segmentation find the real edge — an unclear edge can pull in background and shift the whole alignment">Sharpen edges</button>
         <label class="mea-edit-size-wrap" id="mea-edit-size-wrap" style="display:none">
           brush <input type="range" id="mea-edit-brush-size" min="1" max="12" value="4">
         </label>
         <button class="btn btn-small" id="mea-edit-undo-btn" onclick="undoMeaEditStroke()" type="button" style="display:none">Undo</button>
         <button class="btn btn-small" id="mea-edit-clear-btn" onclick="clearMeaEditStrokes()" type="button" style="display:none">Clear</button>
-        <button class="btn btn-small btn-primary" id="mea-edit-save-btn" onclick="saveMeaEditedImage()" type="button" style="display:none">💾 Save edited image</button>
+        <button class="btn btn-small btn-primary" id="mea-edit-save-btn" onclick="saveMeaEditedImage()" type="button" style="display:none">Save edited image</button>
         <span class="mea-edit-status" id="mea-edit-status"></span>
       </div>
     </div>
   </div>
 
   <div class="step1-notice" id="step1-notice">
-    <strong>⚠ Get these right before continuing</strong> — wrong values here don't
+    <strong>Get these right before continuing</strong> — wrong values here don't
     make alignment fail with an error, they make it succeed at the <em>wrong</em>
     answer, silently.
     <ul>
@@ -116,7 +116,7 @@
         really 180° off and left uncorrected, it can still report a
         confident-looking fit at the wrong orientation instead of failing
         outright.</li>
-      <li><strong>MEA edge markup</strong> ("✎ Sharpen edges") matters whenever
+      <li><strong>MEA edge markup</strong> ("Sharpen edges") matters whenever
         the tissue boundary in the photo is unclear — glare, stray background,
         a faint edge. Segmentation treats the largest connected bright region
         as tissue, so an ambiguous edge can pull in background and shift the
@@ -191,7 +191,7 @@
     <div id="cloupe-align-pairs"></div>
 
     <div class="pipe-continue-row" id="cloupe-align-actions" style="display:none">
-      <button class="btn btn-primary" onclick="confirmCloupeAlign()">✓ Confirm — merge captures →</button>
+      <button class="btn btn-primary" onclick="confirmCloupeAlign()">Confirm — merge captures &rarr;</button>
       <button class="btn" onclick="startCloupeAlign()">↻ Retry</button>
       <button class="btn" onclick="declineCloupeAlign()">Use anchor slice only instead</button>
     </div>
@@ -287,10 +287,12 @@
       <select id="brw-sel"></select>
       <span id="exp-status"></span>
     </span>
-    <button class="btn" id="bg-toggle-btn" onclick="toggleBgPanel()">🖼 Background</button>
-    <button class="btn" onclick="downloadSessionState()" title="Save alignment, lassos, view settings, and background image to a file">💾 Save Session</button>
+    <button class="btn" id="bg-toggle-btn" onclick="toggleBgPanel()">Background</button>
+    <button class="btn" id="report-toggle-btn" onclick="toggleReportPanel()"
+            title="Exact rotation/scale/translation/fit numbers behind this experiment's alignment(s)">Report</button>
+    <button class="btn" onclick="downloadSessionState()" title="Save alignment, lassos, view settings, and background image to a file">Save Session</button>
     <label class="btn btn-link" for="session-load-input"
-           title="Restore a previously saved session file">📂 Load Session</label>
+           title="Restore a previously saved session file">Load Session</label>
     <input type="file" id="session-load-input" accept="application/json" class="visually-hidden-input" onchange="loadSessionFile(this)">
     <span class="exp-topbar-hint">hover · click to pin · scroll/drag on overlay</span>
   </div>
@@ -316,7 +318,7 @@
           <option value="slice">Slice vs Slice</option>
           <option value="zone">Zone vs Zone</option>
         </select>
-        <button class="btn btn-chip" id="lasso-clear-btn" onclick="clearLasso()">✕ Clear</button>
+        <button class="btn btn-chip" id="lasso-clear-btn" onclick="clearLasso()">Clear</button>
       </div>
       <div id="lasso-body">
         <div id="lasso-loading">
@@ -349,7 +351,7 @@
           </div>
           <span id="lasso-gene-status" class="gene-status-hint"></span>
           <canvas id="lasso-gene-chart"></canvas>
-          <button class="btn lasso-csv-btn" onclick="downloadLassoCsv()">⬇ CSV (all genes)</button>
+          <button class="btn lasso-csv-btn" onclick="downloadLassoCsv()">CSV (all genes)</button>
         </div>
         <div id="lasso-ab-section">
           <div class="lasso-region-head">
@@ -365,7 +367,7 @@
           </div>
           <span id="lasso-ab-gene-status" class="gene-status-hint"></span>
           <canvas id="lasso-ab-gene-chart"></canvas>
-          <button class="btn lasso-csv-btn" onclick="downloadLassoABCsv()">⬇ CSV (all genes)</button>
+          <button class="btn lasso-csv-btn" onclick="downloadLassoABCsv()">CSV (all genes)</button>
         </div>
         <div id="lasso-zone-section">
           <div class="lasso-region-head">
@@ -389,7 +391,7 @@
           </div>
           <span id="lasso-zone-gene-status" class="gene-status-hint"></span>
           <canvas id="lasso-zone-gene-chart"></canvas>
-          <button class="btn lasso-csv-btn" onclick="downloadLassoZoneCsv()">⬇ CSV (all genes)</button>
+          <button class="btn lasso-csv-btn" onclick="downloadLassoZoneCsv()">CSV (all genes)</button>
         </div>
       </div>
     </div>
@@ -404,13 +406,13 @@
           <span class="legend-item"><span class="legend-swatch accent-spatial"></span>Spatial</span>
           <span class="legend-item"><span class="legend-swatch accent-mea"></span>MEA</span>
         </span>
-        <button class="btn btn-chip" id="exp-mode-btn" onclick="toggleExpMode()">✏ Lasso</button>
+        <button class="btn btn-chip" id="exp-mode-btn" onclick="toggleExpMode()">Lasso</button>
         <button class="btn btn-chip" id="lasso-btn-uni" onclick="toggleLassoTarget('uni')" style="display:none">Universe</button>
         <button class="btn btn-chip" id="lasso-btn-loc" onclick="toggleLassoTarget('loc')" style="display:none">Local</button>
         <button class="btn btn-chip" id="lasso-btn-ab" onclick="toggleLassoTarget('ab')" style="display:none">Slice vs Slice</button>
         <button class="btn btn-chip" id="lasso-btn-zoneA" onclick="toggleLassoTarget('zoneA')" style="display:none">Zone A</button>
         <button class="btn btn-chip" id="lasso-btn-zoneB" onclick="toggleLassoTarget('zoneB')" style="display:none">Zone B</button>
-        <button class="btn btn-chip" id="lasso-btn-clear" onclick="clearLasso()" style="display:none">✕ Clear</button>
+        <button class="btn btn-chip" id="lasso-btn-clear" onclick="clearLasso()" style="display:none">Clear</button>
       </div>
       <div id="exp-projected-wrap">
         <canvas id="exp-projected-canvas"
@@ -450,6 +452,20 @@
           <div class="bg-panel-row-inline">
             <button class="btn btn-chip" onclick="resetBgTransform()">↺ Reset</button>
           </div>
+        </div>
+
+        <!-- Numeric alignment report — exact rotation/scale/translation/fit
+             behind every alignment this experiment has run (MEA<->Spatial,
+             and each adjacent pair of a multi-capture ST-to-ST chain).
+             Reconstructed server-side from the saved session, so it reflects
+             whatever was actually last confirmed — see
+             browser.experiment_alignment_report(). -->
+        <div class="report-panel" id="report-panel">
+          <div class="report-panel-head">
+            <span>Alignment report</span>
+            <a id="report-csv-link" class="btn btn-chip" href="#" download>CSV</a>
+          </div>
+          <div id="report-panel-body" class="report-panel-body">Loading…</div>
         </div>
       </div>
     </div>

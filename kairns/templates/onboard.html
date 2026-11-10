@@ -16,7 +16,15 @@ body{
   background-color:var(--bg);
   display:flex;flex-direction:column;align-items:center;padding:60px 24px 80px;
 }
-.back{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);text-decoration:none;margin-bottom:36px;align-self:flex-start;transition:color .12s}
+/* Sticky so this stays reachable without scrolling back up on a long
+   onboarding page (multiple experiment cards + image croppers) — same
+   reasoning as browser.html's wizard-view topbars. */
+.back{
+  display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);text-decoration:none;
+  margin-bottom:36px;align-self:flex-start;transition:color .12s;
+  position:sticky;top:12px;z-index:5;background:var(--surf);border:1px solid var(--line);
+  border-radius:20px;padding:5px 12px 5px 10px;
+}
 .back:hover{color:var(--text)}
 .site-tag{font-size:10px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:var(--accent);margin-bottom:10px;text-align:center}
 h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-align:center}
@@ -153,7 +161,7 @@ async function saveOne(exp, meaSel, spSel, cloupeSels, cloupeOrder, statusEl, bt
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || 'Save failed');
-    statusEl.textContent = 'Saved ✓';
+    statusEl.textContent = 'Saved';
     statusEl.className = 'save-status ok';
     const experiments = await (await fetch('/api/onboarding_experiments')).json();
     const fresh = experiments.find(e => e.name === exp.name);

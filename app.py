@@ -47,6 +47,53 @@ def _wait_for_server(port: int, timeout: float = 10.0) -> None:
             time.sleep(0.05)
 
 
+def _patch_pywebview_qt6_download() -> None:
+    """pywebview 6.2.1's Qt backend (webview/platforms/qt.py,
+    BrowserView.on_download_requested) unconditionally calls
+    download.setPath(path) to accept a download — a QWebEngineDownloadItem
+    (Qt5/PySide2) method that doesn't exist on QWebEngineDownloadRequest,
+    the class PyQt6/PySide6 renamed it to. Every download in this app (Save
+    Session, the alignment-report CSV exports, the lasso gene CSVs — see
+    ALLOW_DOWNLOADS below) goes through this path, so on Linux (the only
+    platform using the Qt backend — see requirements.txt) each one crashes
+    right after the native Save-As dialog closes. No pywebview release
+    fixes this as of 6.2.1, and it reproduces across the whole PyQt6 6.x
+    line, not just recent Qt6 releases (confirmed against 6.4.3 and 6.11.x)
+    — it's the Qt5-vs-Qt6 API rename, not a version regression.
+
+    Patched here at startup, rather than editing the installed package
+    in-place, so a fresh `pip install -r requirements.txt` into a new venv
+    doesn't silently reintroduce the crash. No-ops if the Qt backend isn't
+    in use, or if a future pywebview release already carries the fix."""
+    try:
+        from webview.platforms import qt as _qt_platform
+    except ImportError:
+        return  # not on the Qt backend (Windows/macOS use WebView2/Cocoa)
+    if not getattr(_qt_platform, "_qt6", False):
+        return  # PyQt5/PySide2 — setPath() is correct there, nothing to patch
+
+    import inspect
+    try:
+        if "setDownloadDirectory" in inspect.getsource(_qt_platform.BrowserView.on_download_requested):
+            return  # already fixed upstream
+    except (OSError, TypeError):
+        pass
+
+    def on_download_requested(self, download):
+        old_path = download.url().path()
+        suffix = _qt_platform.QtCore.QFileInfo(old_path).suffix()
+        path, _ = _qt_platform.QFileDialog.getSaveFileName(
+            self, self.localization['global.saveFile'], old_path, '*.' + suffix
+        )
+        if path:
+            file_info = _qt_platform.QtCore.QFileInfo(path)
+            download.setDownloadDirectory(file_info.absolutePath())
+            download.setDownloadFileName(file_info.fileName())
+            download.accept()
+
+    _qt_platform.BrowserView.on_download_requested = on_download_requested
+
+
 def create_app() -> Flask:
     # static_folder=None: the blueprint serves its own /static/browser.js and
     # /static/browser.css routes directly, so Flask's automatic static
@@ -82,6 +129,7 @@ def main() -> None:
     _wait_for_server(port)
 
     import webview
+    _patch_pywebview_qt6_download()
     # Off by default in pywebview — without it, Qt/GTK/Cocoa silently drop
     # any browser-side file download (e.g. the Explore view's "Save Session"
     # button) instead of prompting a native Save As dialog.

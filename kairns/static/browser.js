@@ -1034,8 +1034,8 @@ function saveMeaEditedImage() {
       resetMeaEditPen();
       document.getElementById('select-mea-img').src =
         _imgUrl(wizardState.meaPath, wizardState.meaRotation, wizardState.meaFlipX, wizardState.meaFlipY);
-      status.textContent = 'Saved ✓';
-      setTimeout(() => { if (status.textContent === 'Saved ✓') status.textContent = ''; }, 2500);
+      status.textContent = 'Saved';
+      setTimeout(() => { if (status.textContent === 'Saved') status.textContent = ''; }, 2500);
     })
     .catch(err => { status.textContent = 'Save failed'; console.error(err); })
     .finally(() => { saveBtn.disabled = false; });
@@ -3134,6 +3134,68 @@ function toggleBgPanel() {
   document.getElementById('bg-panel').classList.toggle('open');
 }
 
+// ── Numeric alignment report ──────────────────────────────────────────────
+// Exact rotation/scale/translation/fit numbers behind this experiment's
+// alignment(s) — MEA<->Spatial, and (for multi-capture experiments) every
+// adjacent pair of the ST-to-ST chain, both against the previous slice and
+// composed against the anchor slice. Reconstructed server-side from the
+// saved session (see browser.experiment_alignment_report), not read live
+// out of wizardState, so it reflects the last confirmed/autosaved state —
+// open the panel after confirming alignment, not mid-drag.
+
+function toggleReportPanel() {
+  const panel = document.getElementById('report-panel');
+  const opening = !panel.classList.contains('open');
+  panel.classList.toggle('open');
+  // Always refetch on open rather than caching — the numbers reflect
+  // whatever alignment was last confirmed/autosaved, which can change
+  // (re-run Step 2/3, or the cloupe-align chain) while the panel sat closed.
+  if (opening) loadAlignmentReport();
+}
+
+function _fmtRow(kind, from, to, n, fitPct) {
+  const short = p => (p || '').split('/').pop();
+  return `<tr>
+    <td class="report-kind">${kind}</td>
+    <td>${short(from)} → ${short(to)}</td>
+    <td>${n.rotation_deg}°</td>
+    <td>${n.scale}×</td>
+    <td>${n.translation_x}, ${n.translation_y}</td>
+    <td>${fitPct === '' || fitPct === undefined ? '—' : fitPct + '%'}</td>
+  </tr>`;
+}
+
+async function loadAlignmentReport() {
+  const body = document.getElementById('report-panel-body');
+  const csvLink = document.getElementById('report-csv-link');
+  if (!wizardState.expName) { body.innerHTML = '<div class="report-empty">No experiment selected.</div>'; return; }
+  csvLink.href = '/api/alignment_report/' + encodeURIComponent(wizardState.expName) + '/csv';
+  body.textContent = 'Loading…';
+  try {
+    const report = await fetch('/api/alignment_report/' + encodeURIComponent(wizardState.expName)).then(r => r.json());
+    const rows = [];
+    if (report.mea_to_spatial && !report.mea_to_spatial.error) {
+      const m = report.mea_to_spatial;
+      rows.push(_fmtRow('MEA → Spatial (' + m.method + ')', m.mea_image, m.spatial_image, m, m.fit_pct));
+    }
+    (report.st_chain || []).forEach(pair => {
+      if (pair.error) return;
+      rows.push(_fmtRow('ST → ST (vs. previous)', pair.from, pair.to, pair.vs_previous, pair.vs_previous.fit_pct));
+      rows.push(_fmtRow('ST → ST (vs. anchor, composed)', pair.from, pair.anchor, pair.vs_anchor, ''));
+    });
+    if (!rows.length) {
+      body.innerHTML = '<div class="report-empty">No alignment has been run/saved for this experiment yet.</div>';
+      return;
+    }
+    body.innerHTML = `<table>
+      <thead><tr><th>Alignment</th><th>From → To</th><th>Rotation</th><th>Scale</th><th>Translation (x, y)</th><th>Fit</th></tr></thead>
+      <tbody>${rows.join('')}</tbody>
+    </table>`;
+  } catch (e) {
+    body.innerHTML = '<div class="report-empty">Couldn\'t load the report.</div>';
+  }
+}
+
 async function loadBgImageList() {
   const sel = document.getElementById('bg-img-select');
   sel.innerHTML = '<option value="">None</option>';
@@ -3266,7 +3328,7 @@ function setLassoMode(m) {
 function setExpMode(m) {
   expMode = m;
   const btn = document.getElementById('exp-mode-btn');
-  if (btn) { btn.textContent = m === 'lasso' ? '🔍 Inspect' : '✏ Lasso'; }
+  if (btn) { btn.textContent = m === 'lasso' ? 'Inspect' : 'Lasso'; }
   document.getElementById('exp-projected-panel')
     .classList.toggle('lasso-mode-active', m === 'lasso');
   _syncLassoControls();
@@ -3482,12 +3544,12 @@ function renderLassoSidebar() {
     const warnEl = document.getElementById('lasso-clip-warning');
     const clip = _lassoClipWarning, size = _lassoSizeWarning;
     const msgs = [];
-    if (size) msgs.push(`⚠ ${size}`);
-    if (clip) msgs.push(`⚠ ${clip} spot${clip !== 1 ? 's' : ''} outside Universe — clipped`);
+    if (size) msgs.push(size);
+    if (clip) msgs.push(`${clip} spot${clip !== 1 ? 's' : ''} outside Universe — clipped`);
     if (msgs.length && lassoRegions.loc.poly) {
       warnEl.innerHTML = msgs.join('<br>');
       warnEl.style.display = 'block';
-      msgs.forEach(m => showLassoToast(m.replace('⚠ ', '')));
+      msgs.forEach(m => showLassoToast(m));
     } else {
       warnEl.style.display = 'none';
     }

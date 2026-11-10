@@ -65,6 +65,7 @@ from .tissue_mask import (
     get_animation_data, compute_pipeline_photos, compute_mask,
     _find_alignment, _find_alignment_gpa, manual_alignment_from_canvas,
     mat_off_from_alignment, compose_similarity,
+    alignment_numbers, decompose_similarity_numbers,
 )
 from .mea_reader import find_brw_files
 from .cloupe_reader import (
@@ -1077,11 +1078,13 @@ def serve_cloupe_align_stream(entries: list[dict]):
                 "photos":    [_rgba_b64(prev_photo), _rgba_b64(cur_photo)],
                 "alignment": anims["gpa"],
                 "fit":       round(float(align_k[4]), 3),
+                "numbers":   alignment_numbers(align_k),
             }) + "\n"
 
         _cache_put(_cloupe_align_cache, _cloupe_align_cache_key(entries), {
             "masks": masks, "mats": mats, "offs": offs,
             "pairwise_fits": [a[4] for a in pairwise_aligns],
+            "pairwise_aligns": pairwise_aligns,
         })
     except Exception as e:
         yield json.dumps({"type": "error", "message": str(e)}) + "\n"
@@ -1123,10 +1126,276 @@ def _cloupe_align_transform(entries: list[dict]) -> list[tuple]:
         # ~2s-per-pair computation.
         _cache_put(_cloupe_align_cache, cache_key, {
             "masks": masks, "mats": mats, "offs": offs, "pairwise_fits": pairwise_fits,
+            "pairwise_aligns": pairwise_aligns,
         })
 
     fits = [1.0] + list(pairwise_fits)
     return list(zip(mats, offs, fits))
+
+
+def cloupe_chain_report(entries: list[dict]) -> list[dict]:
+    """Per-pair numeric alignment report for a chain of captures — one row
+    per adjacent pair (k-1, k) in `entries`, each with:
+      - vs_previous: that pair's own GPA result (rotation/scale/translation/
+        fit) against the immediately preceding slice, decoded from the raw
+        alignment tuple via alignment_numbers().
+      - vs_anchor: the composed transform mapping slice k directly into the
+        anchor's (entries[0]) frame — the number actually applied to its
+        spots by merged_cloupe_spots — decoded via decompose_similarity_numbers().
+        Has no fit score of its own; fit doesn't compose across a chain (see
+        the module note above _find_alignment).
+    Ensures the chain cache is populated (computing it fresh if this exact
+    ordered entry list hasn't been aligned yet) via _cloupe_align_transform,
+    then reads the raw pairwise tuples back out of that same cache entry."""
+    _cloupe_align_transform(entries)  # populates/refreshes the cache
+    cached = _cloupe_align_cache[_cloupe_align_cache_key(entries)]
+    mats, offs, pairwise_aligns = cached["mats"], cached["offs"], cached["pairwise_aligns"]
+
+    rows = []
+    for k in range(1, len(entries)):
+        rows.append({
+            "pair": [k - 1, k],
+            "from": str(entries[k]["cloupe"]),
+            "to": str(entries[k - 1]["cloupe"]),
+            "anchor": str(entries[0]["cloupe"]),
+            "vs_previous": alignment_numbers(pairwise_aligns[k - 1]),
+            "vs_anchor": decompose_similarity_numbers(mats[k], offs[k]),
+        })
+    return rows
+
+
+def _ws_slice_transform(ws: dict, k: int) -> tuple[int, bool, bool]:
+    """Mirrors browser.js's _sliceRotation()/_sliceFlipX()/_sliceFlipY()
+    accessors on a saved session's wizardState: index 0 (the anchor) is
+    backed by spatialRotation/spatialFlipX/spatialFlipY; 1..N-1 by the
+    sliceRotation/sliceFlipX/sliceFlipY arrays. Used to reconstruct chain-
+    alignment entries from a session for experiment_alignment_report()."""
+    if k == 0:
+        return (int(ws.get("spatialRotation") or 0), bool(ws.get("spatialFlipX")), bool(ws.get("spatialFlipY")))
+    rot, fx, fy = ws.get("sliceRotation") or [], ws.get("sliceFlipX") or [], ws.get("sliceFlipY") or []
+    rotation = int(rot[k]) if k < len(rot) and rot[k] else 0
+    flip_x = bool(fx[k]) if k < len(fx) else False
+    flip_y = bool(fy[k]) if k < len(fy) else False
+    return (rotation, flip_x, flip_y)
+
+
+_REPORT_CACHE_NAME = ".kairns_alignment_report_cache.json"
+
+
+def _report_cache_path(root: Path, exp_name: str) -> Path:
+    return (root / exp_name).resolve() / _REPORT_CACHE_NAME
+
+
+def _report_fingerprint(ws: dict, session: dict) -> dict:
+    """Every session field that actually affects experiment_alignment_report's
+    output — used as an on-disk cache key (see below) so a report can be
+    served instantly without recomputing anything, as long as nothing that
+    would change the numbers has changed. Deliberately excludes fields like
+    explore/lasso/background state that serializeSessionState() also saves
+    but which have no bearing on alignment."""
+    return {
+        "meaPath": ws.get("meaPath"), "spatialPath": ws.get("spatialPath"),
+        "meaRotation": ws.get("meaRotation"), "meaFlipX": ws.get("meaFlipX"), "meaFlipY": ws.get("meaFlipY"),
+        "spatialRotation": ws.get("spatialRotation"), "spatialFlipX": ws.get("spatialFlipX"),
+        "spatialFlipY": ws.get("spatialFlipY"), "alignMethod": ws.get("alignMethod"),
+        "manualAlign": session.get("manualAlign"),
+        "cloupePaths": ws.get("cloupePaths"), "sliceRotation": ws.get("sliceRotation"),
+        "sliceFlipX": ws.get("sliceFlipX"), "sliceFlipY": ws.get("sliceFlipY"),
+    }
+
+
+def experiment_alignment_report(exp_name: str, root: Path | None = None) -> dict:
+    """Numeric alignment report for one experiment, reconstructed from its
+    saved session (see load_session): rotation/scale/translation/fit for the
+    MEA<->Spatial alignment (if the session has both a meaPath and
+    spatialPath) and for every adjacent pair in the ST-to-ST capture chain
+    (if it has 2+ cloupes recorded in wizardState.cloupePaths). Either half
+    is left None/[] — never raised — when that alignment kind isn't
+    applicable or its inputs are missing, so this can be run unattended over
+    every experiment (see all_experiments_alignment_report) without one bad
+    session aborting the whole report.
+
+    Report generation involves the full mask-segmentation + alignment-search
+    pipeline (multiple seconds), and the in-memory _align_cache that speeds
+    up repeat calls doesn't survive a process restart. So this also keeps
+    its own small on-disk cache (just the resulting numbers, a few hundred
+    bytes — not the multi-MB masks _align_cache holds) keyed by a
+    fingerprint of every session field that affects the result (see
+    _report_fingerprint) — a cold app start can still serve an instant
+    report for a session whose alignment hasn't changed since the last time
+    it was computed, in any previous run of the app, not just this process."""
+    root = root or ROOT
+    session = load_session(root, exp_name)
+    report = {"experiment": exp_name, "mea_to_spatial": None, "st_chain": []}
+    if not session:
+        return report
+    ws = session.get("wizardState") or {}
+    fingerprint = _report_fingerprint(ws, session)
+
+    cache_path = _report_cache_path(root, exp_name)
+    if cache_path.exists():
+        try:
+            cached = json.loads(cache_path.read_text())
+        except (json.JSONDecodeError, OSError):
+            cached = None
+        if cached and cached.get("fingerprint") == fingerprint:
+            return cached["report"]
+
+    mea_rel, spatial_rel = ws.get("meaPath"), ws.get("spatialPath")
+    if mea_rel and spatial_rel:
+        try:
+            mea_path = (root / mea_rel).resolve()
+            spatial_path = (root / spatial_rel).resolve()
+            mea_rotation = int(ws.get("meaRotation") or 0)
+            mea_flip_x, mea_flip_y = bool(ws.get("meaFlipX")), bool(ws.get("meaFlipY"))
+            spatial_rotation = int(ws.get("spatialRotation") or 0)
+            spatial_flip_x, spatial_flip_y = bool(ws.get("spatialFlipX")), bool(ws.get("spatialFlipY"))
+            method = ws.get("alignMethod", "snug")
+
+            # Reuse whatever the wizard's Step 2/3 already computed for this
+            # exact (path, rotation, flip, method) combination in this
+            # process — same cache /api/electrode_spatial_coords reads —
+            # instead of unconditionally re-running the mask pipeline and
+            # the alignment search (multiple seconds each, and _find_alignment's
+            # coarse/fine grid + Nelder-Mead polish is the expensive one) on
+            # every single report/export request.
+            cached = get_cached_alignment(mea_path, spatial_path, mea_rotation, mea_flip_x, mea_flip_y,
+                                           spatial_rotation, spatial_flip_x, spatial_flip_y, method=method)
+            if cached and cached["alignment"] is not None:
+                mea_mask, spatial_mask, alignment = cached["mea_mask"], cached["spatial_mask"], cached["alignment"]
+            else:
+                if cached:
+                    mea_mask, spatial_mask = cached["mea_mask"], cached["spatial_mask"]
+                else:
+                    mea_mask = compute_mask(_load_flipped(mea_path, mea_rotation, mea_flip_x, mea_flip_y),
+                                             image_type="mea") > 0.5
+                    spatial_mask = compute_mask(_load_flipped(spatial_path, spatial_rotation, spatial_flip_x, spatial_flip_y),
+                                                 image_type="spatial") > 0.5
+                if method == "manual" and not session.get("manualAlign"):
+                    # serializeSessionState() never writes alignMethod="manual"
+                    # without a manualAlign payload — reaching this means the
+                    # session file was hand-edited/corrupted into a state the
+                    # app itself can't produce. Fail loudly rather than
+                    # silently reporting an automatic-search result under a
+                    # "manual" label.
+                    raise ValueError("session has alignMethod='manual' but no manualAlign payload")
+                if method == "manual":
+                    ma = session["manualAlign"]
+                    alignment = manual_alignment_from_canvas(
+                        mea_mask, spatial_mask, ma["angle"], ma["scaleT1"], ma["canvasTx"], ma["canvasTy"])
+                elif method == "gpa":
+                    alignment = _find_alignment_gpa(mea_mask, spatial_mask)
+                else:
+                    alignment = _find_alignment(mea_mask, spatial_mask)
+                key = _align_cache_key(mea_path, spatial_path, mea_rotation, mea_flip_x, mea_flip_y,
+                                        spatial_rotation, spatial_flip_x, spatial_flip_y)
+                entry = _align_cache.get(key)
+                if entry is not None:
+                    entry["alignments"][method] = alignment
+                else:
+                    _cache_put(_align_cache, key, {
+                        "mea_mask": mea_mask, "spatial_mask": spatial_mask, "alignments": {method: alignment},
+                    })
+
+            report["mea_to_spatial"] = {
+                "mea_image": mea_rel, "spatial_image": spatial_rel, "method": method,
+                **alignment_numbers(alignment),
+            }
+        except Exception as e:
+            report["mea_to_spatial"] = {"error": str(e)}
+
+    cloupe_paths = ws.get("cloupePaths") or []
+    if len(cloupe_paths) >= 2:
+        try:
+            entries = []
+            for k, cp_rel in enumerate(cloupe_paths):
+                cloupe_path = (root / cp_rel).resolve()
+                img_path = find_cloupe_image(cloupe_path, root)
+                if img_path is None:
+                    raise ValueError(f"no reference photo found for {cp_rel}")
+                rotation, flip_x, flip_y = _ws_slice_transform(ws, k)
+                entries.append({"cloupe": cloupe_path, "img_path": img_path,
+                                 "rotation": rotation, "flip_x": flip_x, "flip_y": flip_y})
+            report["st_chain"] = cloupe_chain_report(entries)
+        except Exception as e:
+            report["st_chain"] = [{"error": str(e)}]
+
+    try:
+        cache_path.write_text(json.dumps({"fingerprint": fingerprint, "report": report}))
+    except OSError:
+        pass  # best-effort — a stale/missing on-disk cache just costs the next call a recompute
+    return report
+
+
+def all_experiments_alignment_report(root: Path | None = None) -> list[dict]:
+    """experiment_alignment_report() for every experiment under root that
+    has a saved session — the unified numeric report across every
+    experiment the user has actually worked through in the wizard. Skips
+    experiments with no session entirely (nothing to report) rather than
+    running the full mask/alignment pipeline against one that was never
+    onboarded/aligned."""
+    root = root or ROOT
+    return [
+        experiment_alignment_report(exp["name"], root=root)
+        for exp in find_experiments(root)
+        if load_session(root, exp["name"]) is not None
+    ]
+
+
+def alignment_report_rows(reports: list[dict]) -> list[dict]:
+    """Flatten one or more experiment_alignment_report() results into flat
+    rows suitable for a CSV table — one row per alignment number set (the
+    MEA<->Spatial fit, each ST pair's vs-previous fit, and each ST pair's
+    vs-anchor composed transform), tagged with which experiment and kind
+    they came from."""
+    rows = []
+    for r in reports:
+        exp = r["experiment"]
+        m = r.get("mea_to_spatial")
+        if m and "error" not in m:
+            rows.append({
+                "experiment": exp, "kind": "mea_to_spatial",
+                "from": m["mea_image"], "to": m["spatial_image"], "method": m["method"],
+                "rotation_deg": m["rotation_deg"], "scale": m["scale"],
+                "translation_x": m["translation_x"], "translation_y": m["translation_y"],
+                "fit_pct": m["fit_pct"],
+            })
+        for pair in r.get("st_chain") or []:
+            if "error" in pair:
+                continue
+            vp = pair["vs_previous"]
+            rows.append({
+                "experiment": exp, "kind": "st_to_st (vs previous slice)",
+                "from": pair["from"], "to": pair["to"], "method": "gpa",
+                "rotation_deg": vp["rotation_deg"], "scale": vp["scale"],
+                "translation_x": vp["translation_x"], "translation_y": vp["translation_y"],
+                "fit_pct": vp["fit_pct"],
+            })
+            va = pair["vs_anchor"]
+            rows.append({
+                "experiment": exp, "kind": "st_to_st (vs anchor slice, composed)",
+                "from": pair["from"], "to": pair["anchor"], "method": "gpa (composed)",
+                "rotation_deg": va["rotation_deg"], "scale": va["scale"],
+                "translation_x": va["translation_x"], "translation_y": va["translation_y"],
+                "fit_pct": "",
+            })
+    return rows
+
+
+def alignment_report_csv(reports: list[dict]) -> str:
+    """CSV text for alignment_report_rows() — one downloadable file covering
+    either a single experiment_alignment_report() or the full
+    all_experiments_alignment_report() list."""
+    import csv as _csv
+    buf = io.StringIO()
+    w = _csv.writer(buf)
+    w.writerow(["experiment", "kind", "from", "to", "method",
+                "rotation_deg", "scale", "translation_x", "translation_y", "fit_pct"])
+    for row in alignment_report_rows(reports):
+        w.writerow([row["experiment"], row["kind"], row["from"], row["to"], row["method"],
+                    row["rotation_deg"], row["scale"], row["translation_x"], row["translation_y"],
+                    row["fit_pct"]])
+    return buf.getvalue()
 
 
 def merged_cloupe_spots(entries: list[dict], root: Path | None = None) -> dict:

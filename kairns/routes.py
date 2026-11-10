@@ -808,3 +808,42 @@ def api_session_delete(exp_name):
         return jsonify({"error": "Invalid experiment name."}), 400
     _b.delete_session(_DATA_ROOT, exp_name)
     return jsonify({"ok": True})
+
+
+# ── numeric alignment reports ────────────────────────────────────────────
+# Exact rotation/scale/translation/fit numbers behind every alignment an
+# experiment's saved session has run — MEA<->Spatial and, for multi-capture
+# experiments, every adjacent pair in the ST-to-ST chain. Reconstructed from
+# the session (see browser.experiment_alignment_report) rather than kept
+# live in wizardState, so this reflects whatever was actually last
+# confirmed/autosaved, not just whatever's in memory in the open tab.
+
+@kairns.route("/api/alignment_report/<exp_name>")
+def api_alignment_report(exp_name):
+    if not _EXP_NAME_RE.match(exp_name):
+        return jsonify({"error": "Invalid experiment name."}), 400
+    return jsonify(_b.experiment_alignment_report(exp_name, root=_DATA_ROOT))
+
+
+@kairns.route("/api/alignment_report/<exp_name>/csv")
+def api_alignment_report_csv(exp_name):
+    if not _EXP_NAME_RE.match(exp_name):
+        return jsonify({"error": "Invalid experiment name."}), 400
+    report = _b.experiment_alignment_report(exp_name, root=_DATA_ROOT)
+    csv_text = _b.alignment_report_csv([report])
+    fname = f"kairns_alignment_report_{exp_name}.csv".replace(" ", "_")
+    return Response(csv_text, mimetype="text/csv",
+                     headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+@kairns.route("/api/alignment_report_all")
+def api_alignment_report_all():
+    return jsonify(_b.all_experiments_alignment_report(root=_DATA_ROOT))
+
+
+@kairns.route("/api/alignment_report_all/csv")
+def api_alignment_report_all_csv():
+    reports = _b.all_experiments_alignment_report(root=_DATA_ROOT)
+    csv_text = _b.alignment_report_csv(reports)
+    return Response(csv_text, mimetype="text/csv",
+                     headers={"Content-Disposition": 'attachment; filename="kairns_alignment_report_all.csv"'})

@@ -59,8 +59,10 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
 .data-dir-status.err{color:var(--error)}
 .report-all-row{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-bottom:14px}
 .ro-note{font-size:12px;color:var(--text-dim);text-align:center;margin:-36px auto 36px;max-width:620px;padding:8px 14px;border:1px solid var(--line);border-radius:var(--radius-md);background:var(--surf)}
-.local-row{display:flex;align-items:center;gap:10px;margin-top:6px}
-.local-row .saved-at{margin-top:0}
+.ro-card{cursor:default}
+.ro-card:hover{transform:none}
+.ro-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;flex-shrink:0}
+.ro-actions .btn{text-decoration:none}
 </style>
 </head>
 <body>
@@ -69,7 +71,7 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
 <div class="site-tag">Kairns</div>
 <h1>MEA &times; Spatial Browser</h1>
 <p class="subtitle">Electrophysiology and spatial transcriptomics co-registration tools</p>
-{% if readonly %}<p class="ro-note">Read-only copy: anything you change here &mdash; alignments, lassos, views, photo touch-ups &mdash; is kept in this browser only and never saved on the server.</p>{% endif %}
+{% if readonly %}<p class="ro-note">Each test case can be <strong>viewed</strong> with the outputs the lab chose, or <strong>walked through</strong> step by step yourself &mdash; reference photos, alignment, then exploring the result. Anything you change is kept in this browser only, never saved on the server.</p>{% endif %}
 
 <div class="wrap">
   {% if not hosted %}
@@ -202,18 +204,15 @@ function renderExperiments(experiments) {
     return;
   }
   _experimentsCache = experiments;
-  experiments.forEach(serverExp => {
-    const local = _localSession(serverExp.name);
-    const exp = local ? { ...serverExp, session_stage: local.stage, session_saved_at: local.savedAt } : serverExp;
+  experiments.forEach(exp => {
+    if (KAIRNS_READONLY) { root.appendChild(_readonlyCard(exp)); return; }
     const status = _statusFor(exp);
     const card = document.createElement('a');
     card.className = 'card corner-frame';
     card.href = status.href;
     card.style.setProperty('--ac', status.cls === 'ok' ? '#4ade80' : '#7eb8f7');
-    const when = exp.session_saved_at ? new Date(exp.session_saved_at).toLocaleString() : '';
-    const savedAt = local
-      ? `<div class="local-row"><div class="saved-at">Your changes, saved in this browser ${when}</div><button class="btn btn-small discard-btn" type="button">Discard my changes</button></div>`
-      : (when ? `<div class="saved-at">Last saved ${when}</div>` : '');
+    const savedAt = exp.session_saved_at
+      ? `<div class="saved-at">Last saved ${new Date(exp.session_saved_at).toLocaleString()}</div>` : '';
     card.innerHTML = `
       <div class="card-main">
         <div class="card-head">
@@ -224,14 +223,53 @@ function renderExperiments(experiments) {
         ${savedAt}
       </div>
       <span class="arrow">&#8594;</span>`;
-    const discard = card.querySelector('.discard-btn');
-    if (discard) discard.addEventListener('click', e => {
-      e.preventDefault(); e.stopPropagation();   // a button inside the card's link: don't open the experiment
-      try { localStorage.removeItem(_localSessionKey(exp.name)); } catch (err) { /* nothing stored */ }
-      renderExperiments(_experimentsCache);
-    });
     root.appendChild(card);
   });
+}
+
+// Read-only host: two ways into each experiment — "View results" (the
+// lab's saved analysis, opened as a sandbox: ?view=site, nothing kept) and
+// the visitor's own walkthrough from Step 1 (kept in this browser; once
+// started it becomes "Continue your walkthrough" + "Start over").
+function _stageText(stage) { return stage === 'explore' ? 'reached Explore' : 'in progress'; }
+
+function _readonlyCard(exp) {
+  const enc = encodeURIComponent(exp.name);
+  const local = _localSession(exp.name);
+  const card = document.createElement('div');
+  card.className = 'card corner-frame ro-card';
+  card.style.setProperty('--ac', '#4ade80');
+  const actions = [];
+  const lines = [];
+  if (!exp.onboarded) {
+    actions.push(`<a class="btn btn-small" href="${KAIRNS_BASE}/onboard/?experiment=${enc}">View setup</a>`);
+    lines.push('Not set up on this site yet');
+  } else {
+    if (exp.session_stage) {
+      actions.push(`<a class="btn btn-primary btn-small" href="${KAIRNS_BASE}/browser/?experiment=${enc}&view=site">View results</a>`);
+      lines.push(`Lab's results saved ${new Date(exp.session_saved_at).toLocaleString()}`);
+    }
+    if (local) {
+      actions.push(`<a class="btn btn-small" href="${KAIRNS_BASE}/browser/?experiment=${enc}&resume=1">Continue your walkthrough</a>`);
+      actions.push(`<button class="btn btn-small discard-btn" type="button" title="Forget your walkthrough of this experiment (kept in this browser only)">Start over</button>`);
+      lines.push(`Your walkthrough ${_stageText(local.stage)} &middot; saved in this browser ${local.savedAt ? new Date(local.savedAt).toLocaleString() : ''}`);
+    } else {
+      actions.push(`<a class="btn btn-small" href="${KAIRNS_BASE}/browser/?experiment=${enc}">Walk through it yourself</a>`);
+    }
+  }
+  card.innerHTML = `
+    <div class="card-main">
+      <div class="card-head"><span class="name">${exp.name}</span></div>
+      <div class="pills">${_pillsFor(exp)}</div>
+      ${lines.map(l => `<div class="saved-at">${l}</div>`).join('')}
+    </div>
+    <div class="ro-actions">${actions.join('')}</div>`;
+  const discard = card.querySelector('.discard-btn');
+  if (discard) discard.addEventListener('click', () => {
+    try { localStorage.removeItem(_localSessionKey(exp.name)); } catch (err) { /* nothing stored */ }
+    renderExperiments(_experimentsCache);
+  });
+  return card;
 }
 
 // The all-experiments report: on a read-only host, from this visitor's own

@@ -100,9 +100,13 @@ permanently change configuration or experiment files through the app, yet
 visitors can still use everything. Onboarding, slice-order saves, session
 saves and uploads are refused (HTTP 403; the onboarding page shows the setup
 for reference, the upload page explains why it's off). The wizard keeps each
-visitor's progress in their own browser (`localStorage`, per experiment),
-starting from the server's saved session; the home page shows "Your changes"
-with a button to discard them. Alignment reports for a visitor are computed
+visitor's progress in their own browser (`localStorage`, per experiment).
+The home page offers each experiment two ways in: **View results** opens the
+server's saved session (the outputs chosen for it) as a sandbox
+(`?view=site` — explorable, nothing kept, so it never overwrites the
+visitor's own work), and **Walk through it yourself** starts the wizard at
+Step 1, saved in their browser (then **Continue your walkthrough** /
+**Start over**). Alignment reports for a visitor are computed
 from the session their browser sends (every path in it checked like any
 request path), writing nothing. A pen-tool touch-up is saved as a scratch copy
 in `<data>/.kairns_scratch/` (hidden from experiment discovery, named by a hash

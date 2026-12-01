@@ -3883,6 +3883,12 @@ let _autosaveStage  = null;
 // the same key (index.html) to show local progress and to discard it.
 function _localSessionKey(expName) { return 'kairns:' + KAIRNS_BASE + ':session:' + expName; }
 
+// "View results" (?view=site, offered by a read-only host's home page): the
+// site's saved analysis for an experiment, opened as a sandbox — visitors
+// can explore it, but nothing is kept, so viewing never overwrites their own
+// walkthrough (which a restore's autosave otherwise would).
+let _viewOnly = false;
+
 function _localSession(expName) {
   if (!KAIRNS_READONLY) return null;
   try {
@@ -3892,6 +3898,7 @@ function _localSession(expName) {
 }
 
 function _storeSession(expName, payload) {
+  if (_viewOnly) return Promise.resolve();
   if (KAIRNS_READONLY) {
     try { localStorage.setItem(_localSessionKey(expName), JSON.stringify(payload)); }
     catch (e) { /* storage full or blocked: progress lasts for this visit only */ }
@@ -4515,6 +4522,24 @@ function clearTraceChart() {
 // the home page, before this page ever loads — there's no in-page fallback
 // for picking one, so a missing/unknown ?experiment= sends the user back
 // there rather than leaving Step 1 blank with no way to fill it in.
+// Read-only host only: a note in the header saying which of the home page's
+// two ways in this is — the lab's saved results (a sandbox) or the visitor's
+// own walkthrough (kept in this browser).
+function _showModeNote(expName) {
+  if (!KAIRNS_READONLY) return;
+  const note = document.createElement('span');
+  note.className = 'mode-note';
+  const enc = encodeURIComponent(expName);
+  if (_viewOnly) {
+    const mine = _localSession(expName);
+    const href = mine ? `${KAIRNS_BASE}/browser/?experiment=${enc}&resume=1` : `${KAIRNS_BASE}/browser/?experiment=${enc}`;
+    note.innerHTML = `Viewing the lab's saved results &mdash; changes here aren't kept. <a href="${href}">${mine ? 'Continue your walkthrough' : 'Walk through it yourself'} &rarr;</a>`;
+  } else {
+    note.textContent = 'Your walkthrough \u00b7 saved in this browser';
+  }
+  document.querySelector('header').appendChild(note);
+}
+
 async function _initFromQueryParams() {
   await loadExperiments();
   const params = new URLSearchParams(location.search);
@@ -4523,6 +4548,18 @@ async function _initFromQueryParams() {
     location.replace(KAIRNS_BASE + '/');
     return;
   }
+  if (params.get('view') === 'site') {
+    _viewOnly = true;
+    _showModeNote(expName);
+    const siteSaved = await fetch(KAIRNS_BASE + '/api/session/' + encodeURIComponent(expName))
+      .then(r => r.ok ? r.json() : null)
+      .catch(() => null);
+    if (siteSaved && siteSaved.stage === 'explore') { restoreSessionState(siteSaved); return; }
+    if (siteSaved && siteSaved.stage === 'select')  { _resumeToSelectStep(siteSaved); return; }
+    _setExperiment(expName);
+    return;
+  }
+  _showModeNote(expName);
   if (params.get('resume') === '1') {
     const saved = await _loadSession(expName);
     if (saved && saved.stage === 'explore') { restoreSessionState(saved); return; }

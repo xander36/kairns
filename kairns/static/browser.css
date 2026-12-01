@@ -611,3 +611,8 @@ input[type=range] { accent-color: var(--accent); cursor: pointer; }
 #exp-play-btn.exp-play-active { background: var(--accent); color: var(--bg); border-color: var(--accent); }
 #exp-time-slider { flex: 1; accent-color: var(--accent); cursor: pointer; height: 16px; }
 #exp-time-readout { min-width: 190px; text-align: right; font-size: 0.8rem; color: var(--accent); font-family: var(--font-mono); }
+
+/* Read-only host: which way in this is (see _showModeNote in browser.js) */
+.mode-note { margin-left: auto; font-size: 0.78rem; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mode-note a { color: var(--accent); text-decoration: none; margin-left: 6px; }
+.mode-note a:hover { text-decoration: underline; }

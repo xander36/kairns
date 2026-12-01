@@ -2947,8 +2947,15 @@ function renderProjectedCanvas() {
       if (i === 0) ctx.moveTo(p.cx, p.cy); else ctx.lineTo(p.cx, p.cy);
     });
     if (closed) { ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); }
-    ctx.strokeStyle = stroke; ctx.lineWidth = 1.8;
-    ctx.setLineDash([5, 4]); ctx.stroke(); ctx.setLineDash([]);
+    // Dark halo under a thick, bright dashed stroke so the outline stays
+    // legible over densely coloured spots.
+    ctx.setLineDash([10, 6]);
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineWidth = 6;
+    ctx.stroke();
+    ctx.strokeStyle = stroke; ctx.lineWidth = 3.5;
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
   // Universe (blue) — draw first so Local appears on top
   if (lassoRegions.uni.poly) _drawLassoPoly(lassoRegions.uni.poly, LASSO_REGION_COLORS.uni, 'rgba(68,136,221,0.12)', true);
@@ -3279,7 +3286,7 @@ const ALL_LASSO_TARGETS  = ['uni', 'loc', 'ab', 'zoneA', 'zoneB'];
 // Single source of truth for each region's stroke color — used both for
 // drawing completed polygons and for the in-progress draw stroke, which
 // used to duplicate these hex values in a second, separate map.
-const LASSO_REGION_COLORS = { uni: '#4488dd', loc: '#f0c040', ab: '#5eead4', zoneA: '#ff6ec7', zoneB: '#a0e548' };
+const LASSO_REGION_COLORS = { uni: '#1ab8ff', loc: '#ffe81a', ab: '#3dffe2', zoneA: '#ff5ad6', zoneB: '#b8ff3d' };
 
 function _lassoSliceAvailable() { return wizardState.crossCloupeMode === 'merged'; }
 

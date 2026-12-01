@@ -653,15 +653,58 @@ def _draw_strokes(img, strokes: list[dict]) -> None:
             draw.line(pts, fill=fill, width=size, joint="curve")
 
 
-def save_edited_image(orig_path: Path, strokes: list[dict]) -> Path:
+# Read-only hosting (KAIRNS_READONLY — see routes.py): a visitor's pen-tool
+# touch-up must not write into (or overwrite anything in) an experiment
+# folder, yet the edited photo has to exist on the server because
+# segmentation/alignment read it by path. So it goes to a scratch area
+# instead: <data root>/.kairns_scratch/<content hash>/<name>_edited.png —
+# hidden from experiment discovery (dot-folder), still inside the data root
+# so the routes' path check accepts it, named by a hash of the source path +
+# strokes (repeating the same edit reuses the file). Only that visitor's
+# session refers to it. Bounded: oldest-used copies are dropped past the cap.
+SCRATCH_DIR_NAME = ".kairns_scratch"
+SCRATCH_CAP_BYTES = 1024 ** 3
+
+
+def scratch_edited_image_path(root: Path, orig_rel: str, strokes: list[dict]) -> Path:
+    import hashlib
+    digest = hashlib.sha1(json.dumps([orig_rel, strokes], sort_keys=True).encode()).hexdigest()[:20]
+    stem = Path(orig_rel).stem
+    if stem.endswith("_edited"):
+        stem = stem[: -len("_edited")]
+    return root / SCRATCH_DIR_NAME / digest / f"{stem}_edited.png"
+
+
+def prune_scratch(root: Path, cap_bytes: int = SCRATCH_CAP_BYTES) -> None:
+    """Drop the least recently used scratch copies until the area fits the cap
+    (routes touch a scratch file's mtime whenever a request uses it)."""
+    scratch = root / SCRATCH_DIR_NAME
+    if not scratch.is_dir():
+        return
+    files = sorted((f.stat().st_mtime, f.stat().st_size, f) for f in scratch.glob("*/*") if f.is_file())
+    total = sum(size for _, size, _ in files)
+    for _, size, f in files:
+        if total <= cap_bytes:
+            break
+        try:
+            f.unlink()
+            f.parent.rmdir()
+        except OSError:
+            pass
+        total -= size
+
+
+def save_edited_image(orig_path: Path, strokes: list[dict], target: Path | None = None) -> Path:
     """Draw pen-tool strokes (see _draw_strokes) onto a copy of orig_path and
-    write the result to disk (see edited_image_path for the naming rule)."""
+    write the result to disk — next to the original (see edited_image_path for
+    the naming rule) or, for a read-only host, to `target` (a scratch path)."""
     from PIL import Image
     img = Image.open(_source_path(orig_path))
     img.load()
     img = img.convert("RGB")
     _draw_strokes(img, strokes)
-    target = edited_image_path(orig_path)
+    target = target or edited_image_path(orig_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
     img.save(tmp, format="PNG")
     tmp.replace(target)
@@ -1204,7 +1247,7 @@ def _report_fingerprint(ws: dict, session: dict) -> dict:
     }
 
 
-def experiment_alignment_report(exp_name: str, root: Path | None = None) -> dict:
+def experiment_alignment_report(exp_name: str, root: Path | None = None, session: dict | None = None) -> dict:
     """Numeric alignment report for one experiment, reconstructed from its
     saved session (see load_session): rotation/scale/translation/fit for the
     MEA<->Spatial alignment (if the session has both a meaPath and
@@ -1223,9 +1266,15 @@ def experiment_alignment_report(exp_name: str, root: Path | None = None) -> dict
     fingerprint of every session field that affects the result (see
     _report_fingerprint) — a cold app start can still serve an instant
     report for a session whose alignment hasn't changed since the last time
-    it was computed, in any previous run of the app, not just this process."""
+    it was computed, in any previous run of the app, not just this process.
+
+    `session` (read-only hosting): report on this session instead of the saved
+    one — a visitor's own, kept in their browser. The disk cache may still be
+    read (same fingerprint, same numbers) but is never written for it."""
     root = root or ROOT
-    session = load_session(root, exp_name)
+    supplied = session is not None
+    if not supplied:
+        session = load_session(root, exp_name)
     report = {"experiment": exp_name, "mea_to_spatial": None, "st_chain": []}
     if not session:
         return report
@@ -1320,25 +1369,28 @@ def experiment_alignment_report(exp_name: str, root: Path | None = None) -> dict
         except Exception as e:
             report["st_chain"] = [{"error": str(e)}]
 
-    try:
-        cache_path.write_text(json.dumps({"fingerprint": fingerprint, "report": report}))
-    except OSError:
-        pass  # best-effort — a stale/missing on-disk cache just costs the next call a recompute
+    if not supplied:
+        try:
+            cache_path.write_text(json.dumps({"fingerprint": fingerprint, "report": report}))
+        except OSError:
+            pass  # best-effort — a stale/missing on-disk cache just costs the next call a recompute
     return report
 
 
-def all_experiments_alignment_report(root: Path | None = None) -> list[dict]:
+def all_experiments_alignment_report(root: Path | None = None, sessions: dict | None = None) -> list[dict]:
     """experiment_alignment_report() for every experiment under root that
     has a saved session — the unified numeric report across every
     experiment the user has actually worked through in the wizard. Skips
     experiments with no session entirely (nothing to report) rather than
     running the full mask/alignment pipeline against one that was never
-    onboarded/aligned."""
+    onboarded/aligned. `sessions` ({experiment: session}, read-only hosting)
+    replaces the saved session for those experiments."""
     root = root or ROOT
+    sessions = sessions or {}
     return [
-        experiment_alignment_report(exp["name"], root=root)
+        experiment_alignment_report(exp["name"], root=root, session=sessions.get(exp["name"]))
         for exp in find_experiments(root)
-        if load_session(root, exp["name"]) is not None
+        if exp["name"] in sessions or load_session(root, exp["name"]) is not None
     ]
 
 

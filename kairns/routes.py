@@ -123,6 +123,23 @@ kairns = Blueprint("kairns", __name__, template_folder="templates")
 # the server path. KAIRNS_HOME_URL/KAIRNS_HOME_LABEL add a "back to the host
 # site" link to the landing page.
 _HOSTED = bool(os.environ.get("KAIRNS_HOSTED"))
+# Read-only data (KAIRNS_READONLY=1 — e.g. a public website): nobody can
+# permanently change configuration or experiment files through the app.
+# Onboarding, slice order, session saves and uploads are refused; the wizard
+# keeps a visitor's progress in their own browser instead (localStorage, see
+# browser.js's session store), starting from the server's saved session; a
+# pen-tool touch-up goes to a scratch copy only their session refers to (see
+# browser.scratch_edited_image_path). Derived caches (summaries, expression
+# matrices, previews) are still written — they never change any result.
+_READONLY = bool(os.environ.get("KAIRNS_READONLY"))
+_READONLY_MSG = ("This copy of Kairns is read-only: your changes are kept in your own "
+                 "browser session, not saved on the server.")
+
+
+def _readonly_refusal():
+    return jsonify({"error": _READONLY_MSG, "readonly": True}), 403
+
+
 _HOME_URL = os.environ.get("KAIRNS_HOME_URL") or None
 _HOME_LABEL = os.environ.get("KAIRNS_HOME_LABEL") or "Home"
 
@@ -134,7 +151,7 @@ def _base() -> str:
 
 
 def _page(template: str):
-    return render_template(template, base=_base(), hosted=_HOSTED,
+    return render_template(template, base=_base(), hosted=_HOSTED, readonly=_READONLY,
                            home_url=_HOME_URL, home_label=_HOME_LABEL)
 
 
@@ -143,7 +160,9 @@ def _page(template: str):
 # browser.html gets %%VERSION%% substituted once and %%BASE%% (the mount
 # point) per request; browser.js/css are served as-is — the JS builds every
 # URL from KAIRNS_BASE, so no path rewriting is needed wherever it's mounted.
-_HTML = (_KAIRNS_STATIC / "browser.html").read_text(encoding="utf-8").replace("%%VERSION%%", _b.SERVER_VERSION)
+_HTML = ((_KAIRNS_STATIC / "browser.html").read_text(encoding="utf-8")
+         .replace("%%VERSION%%", _b.SERVER_VERSION)
+         .replace("%%READONLY%%", "true" if _READONLY else "false"))
 _BROWSER_JS_BYTES = (_KAIRNS_STATIC / "browser.js").read_bytes()
 _BROWSER_CSS_BYTES = (_KAIRNS_STATIC / "browser.css").read_bytes()
 # Shared design tokens (colors/radius/font/button+badge/legend-swatch) — linked
@@ -159,11 +178,16 @@ def _validate_path(p: Path) -> Path:
     one function so there's a single place to audit/harden this check,
     rather than the same three lines duplicated per call style."""
     try:
-        p.resolve().relative_to(_DATA_ROOT.resolve())
+        rel = p.resolve().relative_to(_DATA_ROOT.resolve())
     except ValueError:
         abort(403)
     if not p.exists():
         abort(404)
+    if rel.parts and rel.parts[0] == _b.SCRATCH_DIR_NAME:
+        try:
+            os.utime(p)   # in use: keep this scratch copy out of the next prune
+        except OSError:
+            pass
     return p
 
 
@@ -317,6 +341,16 @@ def api_save_edited_image():
     if total_pts == 0 or total_pts > _MAX_STROKE_POINTS:
         abort(400)
     orig = _validate_path(_DATA_ROOT / rel_path)
+    if _READONLY:
+        # A scratch copy that only this visitor's session refers to — never a
+        # write into the experiment folder, never a new onboarding default.
+        target = _b.scratch_edited_image_path(_DATA_ROOT, rel_path, strokes)
+        try:
+            _b.save_edited_image(orig, strokes, target=target)
+        except Exception:
+            abort(400)
+        _b.prune_scratch(_DATA_ROOT)
+        return jsonify({"path": str(target.relative_to(_DATA_ROOT)), "scratch": True})
     try:
         target = _b.save_edited_image(orig, strokes)
     except Exception:
@@ -770,6 +804,8 @@ def upload_st():
 
 @kairns.route("/upload/st/", methods=["POST"])
 def upload_st_post():
+    if _READONLY:   # new experiment files on the server — and a reused name would overwrite them
+        return _readonly_refusal()
     exp_name = request.form.get("experiment_name", "").strip()
     if not exp_name or not _EXP_NAME_RE.match(exp_name) or exp_name in (".", ".."):
         return jsonify({"error": "Invalid experiment name. Use letters, numbers, hyphens, dots, spaces, or underscores only."}), 400
@@ -815,6 +851,8 @@ def api_onboarding_experiments():
 
 @kairns.route("/api/onboard", methods=["POST"])
 def api_onboard():
+    if _READONLY:
+        return _readonly_refusal()
     body = request.get_json(silent=True) or {}
     exp_name = (body.get("experiment") or "").strip()
     if not exp_name or not _EXP_NAME_RE.match(exp_name):
@@ -846,6 +884,8 @@ def api_cloupe_order():
     used by the wizard's Step 1 slice-card reorder controls, which (unlike
     onboard.html) don't have the full mea_image/spatial_image/cloupe_images
     payload on hand to safely call /api/onboard directly."""
+    if _READONLY:
+        return _readonly_refusal()
     body = request.get_json(silent=True) or {}
     exp_name = (body.get("experiment") or "").strip()
     if not exp_name or not _EXP_NAME_RE.match(exp_name):
@@ -878,6 +918,8 @@ def api_session_get(exp_name):
 
 @kairns.route("/api/session/<exp_name>", methods=["POST"])
 def api_session_save(exp_name):
+    if _READONLY:
+        return _readonly_refusal()
     if not _EXP_NAME_RE.match(exp_name):
         return jsonify({"error": "Invalid experiment name."}), 400
     body = request.get_json(silent=True)
@@ -892,6 +934,8 @@ def api_session_save(exp_name):
 
 @kairns.route("/api/session/<exp_name>", methods=["DELETE"])
 def api_session_delete(exp_name):
+    if _READONLY:
+        return _readonly_refusal()
     if not _EXP_NAME_RE.match(exp_name):
         return jsonify({"error": "Invalid experiment name."}), 400
     _b.delete_session(_DATA_ROOT, exp_name)
@@ -906,32 +950,67 @@ def api_session_delete(exp_name):
 # live in wizardState, so this reflects whatever was actually last
 # confirmed/autosaved, not just whatever's in memory in the open tab.
 
-@kairns.route("/api/alignment_report/<exp_name>")
+# GET reports on the saved session. POST {"session": ...} reports on a session
+# the browser supplies instead — a read-only host's visitors keep theirs
+# locally (see _READONLY) — computed without writing anything. A supplied
+# session is untrusted: every data path in it goes through the same
+# _validate_path check as any request path.
+
+def _checked_session(session) -> dict:
+    if not isinstance(session, dict) or not isinstance(session.get("wizardState") or {}, dict):
+        abort(400)
+    ws = session.get("wizardState") or {}
+    paths = [ws.get("meaPath"), ws.get("spatialPath"), *(ws.get("cloupePaths") or [])]
+    for rel in paths:
+        if rel is None:
+            continue
+        if not isinstance(rel, str):
+            abort(400)
+        _validate_path(_DATA_ROOT / rel)
+    return session
+
+
+def _supplied_session():
+    if request.method != "POST":
+        return None
+    return _checked_session((request.get_json(silent=True) or {}).get("session"))
+
+
+@kairns.route("/api/alignment_report/<exp_name>", methods=["GET", "POST"])
 def api_alignment_report(exp_name):
     if not _EXP_NAME_RE.match(exp_name):
         return jsonify({"error": "Invalid experiment name."}), 400
-    return jsonify(_b.experiment_alignment_report(exp_name, root=_DATA_ROOT))
+    return jsonify(_b.experiment_alignment_report(exp_name, root=_DATA_ROOT, session=_supplied_session()))
 
 
-@kairns.route("/api/alignment_report/<exp_name>/csv")
+@kairns.route("/api/alignment_report/<exp_name>/csv", methods=["GET", "POST"])
 def api_alignment_report_csv(exp_name):
     if not _EXP_NAME_RE.match(exp_name):
         return jsonify({"error": "Invalid experiment name."}), 400
-    report = _b.experiment_alignment_report(exp_name, root=_DATA_ROOT)
+    report = _b.experiment_alignment_report(exp_name, root=_DATA_ROOT, session=_supplied_session())
     csv_text = _b.alignment_report_csv([report])
     fname = f"kairns_alignment_report_{exp_name}.csv".replace(" ", "_")
     return Response(csv_text, mimetype="text/csv",
                      headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 
-@kairns.route("/api/alignment_report_all")
+def _supplied_sessions() -> dict:
+    if request.method != "POST":
+        return {}
+    raw = (request.get_json(silent=True) or {}).get("sessions") or {}
+    if not isinstance(raw, dict):
+        abort(400)
+    return {name: _checked_session(sess) for name, sess in raw.items() if _EXP_NAME_RE.match(str(name))}
+
+
+@kairns.route("/api/alignment_report_all", methods=["GET", "POST"])
 def api_alignment_report_all():
-    return jsonify(_b.all_experiments_alignment_report(root=_DATA_ROOT))
+    return jsonify(_b.all_experiments_alignment_report(root=_DATA_ROOT, sessions=_supplied_sessions()))
 
 
-@kairns.route("/api/alignment_report_all/csv")
+@kairns.route("/api/alignment_report_all/csv", methods=["GET", "POST"])
 def api_alignment_report_all_csv():
-    reports = _b.all_experiments_alignment_report(root=_DATA_ROOT)
+    reports = _b.all_experiments_alignment_report(root=_DATA_ROOT, sessions=_supplied_sessions())
     csv_text = _b.alignment_report_csv(reports)
     return Response(csv_text, mimetype="text/csv",
                      headers={"Content-Disposition": 'attachment; filename="kairns_alignment_report_all.csv"'})

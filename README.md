@@ -85,6 +85,7 @@ collide with the host site's own. To mount it:
 import os, sys
 os.environ.setdefault("KAIRNS_DATA_ROOT", "/path/to/site/data")  # the site's experiment folders
 os.environ.setdefault("KAIRNS_HOSTED", "1")      # fixed data folder: no Data Directory picker, server paths never shown
+os.environ.setdefault("KAIRNS_READONLY", "1")    # optional: visitors can't change anything on the server (below)
 os.environ.setdefault("KAIRNS_HOME_URL", "/")    # optional "back to the site" link on the landing page
 os.environ.setdefault("KAIRNS_HOME_LABEL", "My Site")
 sys.path.insert(0, "/path/to/this/repo")
@@ -93,6 +94,22 @@ app.register_blueprint(kairns, url_prefix="/kairns")
 ```
 
 Set the env vars before the import (`routes.py` reads them at import time).
+
+**Read-only data (`KAIRNS_READONLY=1`)** — for a public site: nobody can
+permanently change configuration or experiment files through the app, yet
+visitors can still use everything. Onboarding, slice-order saves, session
+saves and uploads are refused (HTTP 403; the onboarding page shows the setup
+for reference, the upload page explains why it's off). The wizard keeps each
+visitor's progress in their own browser (`localStorage`, per experiment),
+starting from the server's saved session; the home page shows "Your changes"
+with a button to discard them. Alignment reports for a visitor are computed
+from the session their browser sends (every path in it checked like any
+request path), writing nothing. A pen-tool touch-up is saved as a scratch copy
+in `<data>/.kairns_scratch/` (hidden from experiment discovery, named by a hash
+of the photo + strokes, capped at 1 GB, least recently used dropped first)
+that only that visitor's session refers to — never into an experiment folder.
+Derived caches (recording summaries, expression matrices, image previews) are
+still written; they never change a result.
 Remote ARC mounts it this way at `/kairns` (`routes/kairns.py` there). The
 landing page's **Upload data** page (`/upload/st/`) works in both modes; it's
 how visitors to a hosted copy add an experiment, which then needs setting up
@@ -151,7 +168,8 @@ HTTP 403. This app binds to `127.0.0.1` only and is intended for local,
 single-user use; it is not hardened for exposure on a network. A website that
 hosts it is responsible for access control, and should note that saved
 sessions and onboarding choices are stored per experiment, not per visitor —
-everyone using a hosted copy shares them.
+everyone using a hosted copy shares them, unless it runs with
+`KAIRNS_READONLY=1` (each visitor's changes then stay in their own browser).
 
 ---
 

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kairns — Onboard Experiments</title>
 <link rel="stylesheet" href="{{ base }}/static/theme.css">
-<script>const KAIRNS_BASE = {{ base|tojson }};</script>
+<script>const KAIRNS_BASE = {{ base|tojson }}; const KAIRNS_READONLY = {{ readonly|tojson }};</script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{min-height:100%;line-height:1.5;background:var(--bg);color:var(--text)}
@@ -85,7 +85,11 @@ select:disabled{opacity:.5}
 
 <div class="site-tag">Kairns &mdash; Data Ingest</div>
 <h1>Onboard Experiment</h1>
+{% if readonly %}
+<p class="subtitle">How this experiment is set up: which photo pairs with its MEA recording and which with its Spatial data. Setup is fixed on this read-only copy &mdash; shown for reference.</p>
+{% else %}
 <p class="subtitle">Confirm which photo pairs with this experiment's MEA recording and which pairs with its Spatial data — an experiment isn't ready for the browser until this is done.</p>
+{% endif %}
 
 <div class="wrap" id="cards">Loading&hellip;</div>
 
@@ -303,7 +307,9 @@ function renderCard(exp) {
   }
 
   const hasForm = !!(meaSel || spSel || (cloupeSels && cloupeSels.size));
-  if (hasForm) {
+  // Read-only host: setup is configuration — shown, never saved.
+  if (KAIRNS_READONLY) fieldsRow.querySelectorAll('select, button').forEach(el => { el.disabled = true; });
+  if (hasForm && !KAIRNS_READONLY) {
     const row = document.createElement('div');
     row.className = 'row-bottom';
     const btn = document.createElement('button');
@@ -330,7 +336,7 @@ function renderCard(exp) {
     link.textContent = 'Continue → Data Selection';
     continueRow.appendChild(link);
     card.appendChild(continueRow);
-  } else if (hasForm) {
+  } else if (hasForm && !KAIRNS_READONLY) {
     const continueRow = document.createElement('div');
     continueRow.className = 'continue-row';
     const hint = document.createElement('span');

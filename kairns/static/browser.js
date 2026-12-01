@@ -1039,8 +1039,10 @@ function saveMeaEditedImage() {
       resetMeaEditPen();
       document.getElementById('select-mea-img').src =
         _imgUrl(wizardState.meaPath, wizardState.meaRotation, wizardState.meaFlipX, wizardState.meaFlipY);
-      status.textContent = 'Saved';
-      setTimeout(() => { if (status.textContent === 'Saved') status.textContent = ''; }, 2500);
+      // On a read-only host the edit is a scratch copy only this session uses.
+      const savedMsg = data.scratch ? 'Saved for your session' : 'Saved';
+      status.textContent = savedMsg;
+      setTimeout(() => { if (status.textContent === savedMsg) status.textContent = ''; }, 2500);
     })
     .catch(err => { status.textContent = 'Save failed'; console.error(err); })
     .finally(() => { saveBtn.disabled = false; });
@@ -1340,6 +1342,7 @@ function _moveSlice(oldPos, newPos) {
 // effort/fire-and-forget — same tolerance for a failed write as the rest of
 // this page's non-blocking background fetches (e.g. _setupSliceCardsUI).
 function _persistSliceOrder() {
+  if (KAIRNS_READONLY) return;  // read-only host: the order lives in this visitor's session (wizardState.cloupeList) only
   fetch(KAIRNS_BASE + '/api/cloupe_order', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ experiment: wizardState.expName, cloupe_order: wizardState.cloupeList }),
@@ -3181,10 +3184,32 @@ async function loadAlignmentReport() {
   const body = document.getElementById('report-panel-body');
   const csvLink = document.getElementById('report-csv-link');
   if (!wizardState.expName) { body.innerHTML = '<div class="report-empty">No experiment selected.</div>'; return; }
-  csvLink.href = KAIRNS_BASE + '/api/alignment_report/' + encodeURIComponent(wizardState.expName) + '/csv';
+  const reportUrl = KAIRNS_BASE + '/api/alignment_report/' + encodeURIComponent(wizardState.expName);
+  // Read-only host: report on this visitor's own session (kept in their
+  // browser), not the server's — so flush any pending autosave first.
+  if (KAIRNS_READONLY) await _flushAutosave();
+  const local = _localSession(wizardState.expName);
+  const reportReq = local
+    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session: local }) }
+    : {};
+  if (local) {
+    csvLink.href = '#';
+    csvLink.onclick = async (e) => {
+      e.preventDefault();
+      const blob = await fetch(reportUrl + '/csv', reportReq).then(r => r.blob());
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = ('kairns_alignment_report_' + wizardState.expName + '.csv').replace(/ /g, '_');
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    };
+  } else {
+    csvLink.href = reportUrl + '/csv';
+    csvLink.onclick = null;
+  }
   body.textContent = 'Loading…';
   try {
-    const report = await fetch(KAIRNS_BASE + '/api/alignment_report/' + encodeURIComponent(wizardState.expName)).then(r => r.json());
+    const report = await fetch(reportUrl, reportReq).then(r => r.json());
     const rows = [];
     if (report.mea_to_spatial && !report.mea_to_spatial.error) {
       const m = report.mea_to_spatial;
@@ -3849,6 +3874,44 @@ function serializeSessionState() {
 let _autosaveTimer = null;
 let _autosaveStage  = null;
 
+// ── Where a session lives ─────────────────────────────────────────────
+// Normally on the server, per experiment (shared with the desktop app's
+// home page). On a read-only host (KAIRNS_READONLY, set by browser.html)
+// the server's saved session is only the starting point: every save goes to
+// this browser's localStorage instead, so a visitor's changes are theirs
+// alone and nothing they do is written to the server. The home page reads
+// the same key (index.html) to show local progress and to discard it.
+function _localSessionKey(expName) { return 'kairns:' + KAIRNS_BASE + ':session:' + expName; }
+
+function _localSession(expName) {
+  if (!KAIRNS_READONLY) return null;
+  try {
+    const raw = localStorage.getItem(_localSessionKey(expName));
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) { return null; }   // storage blocked/corrupt: fall back to the server's copy
+}
+
+function _storeSession(expName, payload) {
+  if (KAIRNS_READONLY) {
+    try { localStorage.setItem(_localSessionKey(expName), JSON.stringify(payload)); }
+    catch (e) { /* storage full or blocked: progress lasts for this visit only */ }
+    return Promise.resolve();
+  }
+  return fetch(KAIRNS_BASE + '/api/session/' + encodeURIComponent(expName), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).catch(() => {});  // best-effort — a failed autosave shouldn't interrupt the user with an alert
+}
+
+async function _loadSession(expName) {
+  const local = _localSession(expName);
+  if (local) return local;
+  return fetch(KAIRNS_BASE + '/api/session/' + encodeURIComponent(expName))
+    .then(r => r.ok ? r.json() : null)
+    .catch(() => null);
+}
+
 function scheduleAutosave(stage) {
   if (!wizardState.expName) return;  // nothing to key the save on yet
   _autosaveStage = stage;
@@ -3869,11 +3932,7 @@ function _flushAutosave() {
   if (!wizardState.expName || !_autosaveStage) return Promise.resolve();
   const stage = _autosaveStage;
   _autosaveStage = null;
-  return fetch(KAIRNS_BASE + '/api/session/' + encodeURIComponent(wizardState.expName), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...serializeSessionState(), stage }),
-  }).catch(() => {});  // best-effort — a failed autosave shouldn't interrupt the user with an alert
+  return _storeSession(wizardState.expName, { ...serializeSessionState(), stage });
 }
 
 // The "← All experiments" exit affordance every wizard view carries in its
@@ -4465,9 +4524,7 @@ async function _initFromQueryParams() {
     return;
   }
   if (params.get('resume') === '1') {
-    const saved = await fetch(KAIRNS_BASE + '/api/session/' + encodeURIComponent(expName))
-      .then(r => r.ok ? r.json() : null)
-      .catch(() => null);
+    const saved = await _loadSession(expName);
     if (saved && saved.stage === 'explore') { restoreSessionState(saved); return; }
     if (saved && saved.stage === 'select')  { _resumeToSelectStep(saved); return; }
   }

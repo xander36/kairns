@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kairns — MEA × Spatial</title>
 <link rel="stylesheet" href="{{ base }}/static/theme.css">
-<script>const KAIRNS_BASE = {{ base|tojson }};</script>
+<script>const KAIRNS_BASE = {{ base|tojson }}; const KAIRNS_READONLY = {{ readonly|tojson }};</script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{min-height:100%;line-height:1.5;background:var(--bg);color:var(--text)}
@@ -58,6 +58,9 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
 .data-dir-status.ok{color:var(--success)}
 .data-dir-status.err{color:var(--error)}
 .report-all-row{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.ro-note{font-size:12px;color:var(--text-dim);text-align:center;margin:-36px auto 36px;max-width:620px;padding:8px 14px;border:1px solid var(--line);border-radius:var(--radius-md);background:var(--surf)}
+.local-row{display:flex;align-items:center;gap:10px;margin-top:6px}
+.local-row .saved-at{margin-top:0}
 </style>
 </head>
 <body>
@@ -66,6 +69,7 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
 <div class="site-tag">Kairns</div>
 <h1>MEA &times; Spatial Browser</h1>
 <p class="subtitle">Electrophysiology and spatial transcriptomics co-registration tools</p>
+{% if readonly %}<p class="ro-note">Read-only copy: anything you change here &mdash; alignments, lassos, views, photo touch-ups &mdash; is kept in this browser only and never saved on the server.</p>{% endif %}
 
 <div class="wrap">
   {% if not hosted %}
@@ -81,11 +85,13 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
   {% endif %}
 
   <div class="report-all-row">
+    {% if not readonly %}
     <a class="btn btn-small" href="{{ base }}/upload/st/"
        title="Add a Visium tissue image and .cloupe file as a new experiment, then set it up">
       Upload data
     </a>
-    <a class="btn btn-small" href="{{ base }}/api/alignment_report_all/csv" download
+    {% endif %}
+    <a class="btn btn-small" id="report-all-link" href="{{ base }}/api/alignment_report_all/csv" download
        title="One CSV covering every experiment with a saved session — MEA↔Spatial and ST-to-ST chain rotation/scale/translation/fit numbers">
       Export alignment report — all experiments (CSV)
     </a>
@@ -156,6 +162,17 @@ h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-a
 // pipeline now, so this list — not two static "Launch Browser"/"Onboard
 // Experiments" cards — is the single home screen: every experiment folder,
 // wherever it currently sits, with one click to resume exactly there.
+// Read-only host: a visitor's progress lives in this browser (browser.js's
+// session store, same key) — it decides the card's stage, and can be
+// discarded to start again from the site's saved version.
+function _localSessionKey(name) { return 'kairns:' + KAIRNS_BASE + ':session:' + name; }
+function _localSession(name) {
+  if (!KAIRNS_READONLY) return null;
+  try { const raw = localStorage.getItem(_localSessionKey(name)); return raw ? JSON.parse(raw) : null; }
+  catch (e) { return null; }
+}
+let _experimentsCache = [];
+
 function _statusFor(exp) {
   if (!exp.onboarded) {
     return { label: 'Needs setup', href: KAIRNS_BASE + '/onboard/?experiment=' + encodeURIComponent(exp.name) };
@@ -184,14 +201,19 @@ function renderExperiments(experiments) {
     root.innerHTML = '<div class="empty-list">No experiment folders found under the data directory.</div>';
     return;
   }
-  experiments.forEach(exp => {
+  _experimentsCache = experiments;
+  experiments.forEach(serverExp => {
+    const local = _localSession(serverExp.name);
+    const exp = local ? { ...serverExp, session_stage: local.stage, session_saved_at: local.savedAt } : serverExp;
     const status = _statusFor(exp);
     const card = document.createElement('a');
     card.className = 'card corner-frame';
     card.href = status.href;
     card.style.setProperty('--ac', status.cls === 'ok' ? '#4ade80' : '#7eb8f7');
-    const savedAt = exp.session_saved_at
-      ? `<div class="saved-at">Last saved ${new Date(exp.session_saved_at).toLocaleString()}</div>` : '';
+    const when = exp.session_saved_at ? new Date(exp.session_saved_at).toLocaleString() : '';
+    const savedAt = local
+      ? `<div class="local-row"><div class="saved-at">Your changes, saved in this browser ${when}</div><button class="btn btn-small discard-btn" type="button">Discard my changes</button></div>`
+      : (when ? `<div class="saved-at">Last saved ${when}</div>` : '');
     card.innerHTML = `
       <div class="card-main">
         <div class="card-head">
@@ -202,9 +224,30 @@ function renderExperiments(experiments) {
         ${savedAt}
       </div>
       <span class="arrow">&#8594;</span>`;
+    const discard = card.querySelector('.discard-btn');
+    if (discard) discard.addEventListener('click', e => {
+      e.preventDefault(); e.stopPropagation();   // a button inside the card's link: don't open the experiment
+      try { localStorage.removeItem(_localSessionKey(exp.name)); } catch (err) { /* nothing stored */ }
+      renderExperiments(_experimentsCache);
+    });
     root.appendChild(card);
   });
 }
+
+// The all-experiments report: on a read-only host, from this visitor's own
+// sessions where they have one (POSTed; the server writes nothing).
+document.getElementById('report-all-link').addEventListener('click', async e => {
+  const sessions = {};
+  _experimentsCache.forEach(exp => { const s = _localSession(exp.name); if (s) sessions[exp.name] = s; });
+  if (!Object.keys(sessions).length) return;   // nothing local: the plain download link is right
+  e.preventDefault();
+  const blob = await fetch(KAIRNS_BASE + '/api/alignment_report_all/csv', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessions }),
+  }).then(r => r.blob());
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = 'kairns_alignment_report_all.csv'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
 
 fetch(KAIRNS_BASE + '/api/onboarding_experiments')
   .then(r => r.json())

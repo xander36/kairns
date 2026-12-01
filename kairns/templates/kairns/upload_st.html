@@ -60,6 +60,14 @@ input[type=text]:focus{border-color:var(--accent)}
 <p class="subtitle">Add a Visium spatial transcriptomics experiment &mdash; then set it up like any other experiment folder</p>
 
 <div class="wrap">
+  {% if readonly %}
+  <div class="form-card">
+    Uploads are turned off on this read-only copy of Kairns: an upload adds
+    experiment files to the server, and nothing a visitor does here is saved
+    on the server. Explore the experiments already here from the
+    <a href="{{ base }}/" style="color:var(--accent)">experiment list</a>.
+  </div>
+  {% else %}
   <form class="form-card" id="uploadForm">
 
     <label for="expName">Experiment name</label>
@@ -96,8 +104,10 @@ input[type=text]:focus{border-color:var(--accent)}
 
   <div class="result-box" id="resultBox"></div>
   <div class="err-box" id="errBox"></div>
+  {% endif %}
 </div>
 
+{% if not readonly %}
 <script>
 // Drag-and-drop highlight
 document.querySelectorAll('.drop-zone').forEach(zone => {
@@ -200,5 +210,6 @@ document.getElementById('uploadForm').addEventListener('submit', async function(
   }
 });
 </script>
+{% endif %}
 </body>
 </html>

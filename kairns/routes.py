@@ -4,7 +4,8 @@ import os
 import re
 import sys
 from pathlib import Path
-from flask import Blueprint, Response, abort, jsonify, render_template, request, stream_with_context
+from flask import Blueprint, Response, abort, jsonify, render_template, request, stream_with_context, url_for
+from werkzeug.utils import secure_filename
 
 
 def _pkg_dir() -> Path:
@@ -108,14 +109,41 @@ def set_data_root(new_root: Path) -> None:
     _save_config(config)
 
 
-kairns = Blueprint("kairns", __name__)
+# One program, two front doors: the desktop app (app.py) mounts this blueprint
+# at the site root; a website can mount the very same package under a prefix
+# (Remote ARC: /kairns) — register it with url_prefix=... and every page/API
+# URL follows, because the pages build their URLs from _base() (KAIRNS_BASE in
+# the JS) instead of assuming "/". Templates live under templates/kairns/ so
+# they can't collide with a host site's own index.html.
+kairns = Blueprint("kairns", __name__, template_folder="templates")
+
+# Hosted mode (KAIRNS_HOSTED=1, set by a website that mounts this package):
+# the data directory is fixed by the host, so the landing page hides the
+# Data Directory picker and the data_root routes neither reveal nor change
+# the server path. KAIRNS_HOME_URL/KAIRNS_HOME_LABEL add a "back to the host
+# site" link to the landing page.
+_HOSTED = bool(os.environ.get("KAIRNS_HOSTED"))
+_HOME_URL = os.environ.get("KAIRNS_HOME_URL") or None
+_HOME_LABEL = os.environ.get("KAIRNS_HOME_LABEL") or "Home"
+
+
+def _base() -> str:
+    """Where this blueprint is mounted: '' at a site root, e.g. '/kairns'
+    when hosted under a prefix."""
+    return url_for("kairns.index").rstrip("/")
+
+
+def _page(template: str):
+    return render_template(template, base=_base(), hosted=_HOSTED,
+                           home_url=_HOME_URL, home_label=_HOME_LABEL)
+
 
 # The wizard SPA's markup/CSS/JS live as real files under kairns/static/ (not
 # inline Python strings — see kairns/Manual-Audit.md for why that changed).
-# browser.html only needs %%VERSION%% substituted; browser.js/css are served
-# as-is (no path rewriting needed — this app is mounted at the site root).
+# browser.html gets %%VERSION%% substituted once and %%BASE%% (the mount
+# point) per request; browser.js/css are served as-is — the JS builds every
+# URL from KAIRNS_BASE, so no path rewriting is needed wherever it's mounted.
 _HTML = (_KAIRNS_STATIC / "browser.html").read_text(encoding="utf-8").replace("%%VERSION%%", _b.SERVER_VERSION)
-_HTML_BYTES = _HTML.encode("utf-8")
 _BROWSER_JS_BYTES = (_KAIRNS_STATIC / "browser.js").read_bytes()
 _BROWSER_CSS_BYTES = (_KAIRNS_STATIC / "browser.css").read_bytes()
 # Shared design tokens (colors/radius/font/button+badge/legend-swatch) — linked
@@ -155,11 +183,13 @@ def _validate_abs(p: Path | None) -> Path:
 
 @kairns.route("/")
 def index():
-    return render_template("index.html")
+    return _page("kairns/index.html")
 
 
 @kairns.route("/api/data_root", methods=["GET"])
 def api_data_root_get():
+    if _HOSTED:   # the host fixes the data directory; don't reveal server paths
+        return jsonify({"path": "", "env_locked": True, "browse_available": False, "hosted": True})
     return jsonify({
         "path": str(_DATA_ROOT),
         "env_locked": bool(os.environ.get("KAIRNS_DATA_ROOT")),
@@ -169,6 +199,8 @@ def api_data_root_get():
 
 @kairns.route("/api/data_root", methods=["POST"])
 def api_data_root_post():
+    if _HOSTED:
+        return jsonify({"error": "The data directory is fixed on this site."}), 403
     if os.environ.get("KAIRNS_DATA_ROOT"):
         return jsonify({"error": "KAIRNS_DATA_ROOT is set in the environment and takes "
                                   "precedence — unset it to change the data directory here."}), 400
@@ -189,6 +221,8 @@ def api_data_root_post():
 
 @kairns.route("/api/data_root/browse", methods=["POST"])
 def api_data_root_browse():
+    if _HOSTED:
+        return jsonify({"error": "The data directory is fixed on this site."}), 403
     if os.environ.get("KAIRNS_DATA_ROOT"):
         return jsonify({"error": "KAIRNS_DATA_ROOT is set in the environment and takes "
                                   "precedence — unset it to change the data directory here."}), 400
@@ -204,7 +238,7 @@ def api_data_root_browse():
 
 @kairns.route("/browser/")
 def browser():
-    return Response(_HTML_BYTES, content_type="text/html; charset=utf-8")
+    return Response(_HTML.replace("%%BASE%%", _base()), content_type="text/html; charset=utf-8")
 
 
 @kairns.route("/static/browser.js")
@@ -717,7 +751,61 @@ _EXP_NAME_RE   = re.compile(r'^[\w\-. ]+$')  # alphanum, hyphen, dot, space, und
 
 @kairns.route("/onboard/", methods=["GET"])
 def onboard():
-    return render_template("onboard.html")
+    return _page("kairns/onboard.html")
+
+
+# ── data intake: upload a Visium capture as a new experiment folder ──────
+# Writes <data root>/<experiment>/Spatial/Images/<image> and, optionally,
+# Spatial/Spots/cloupe.cloupe — the layout experiment discovery expects. The
+# new folder then shows on the landing page as "Needs setup" (onboarding),
+# like any experiment copied into the data directory by hand. Mostly useful
+# on a hosted copy, where visitors can't put files in the data folder.
+_ST_IMG_EXTS = {".jpg", ".jpeg", ".tif", ".tiff"}
+
+
+@kairns.route("/upload/st/", methods=["GET"])
+def upload_st():
+    return _page("kairns/upload_st.html")
+
+
+@kairns.route("/upload/st/", methods=["POST"])
+def upload_st_post():
+    exp_name = request.form.get("experiment_name", "").strip()
+    if not exp_name or not _EXP_NAME_RE.match(exp_name) or exp_name in (".", ".."):
+        return jsonify({"error": "Invalid experiment name. Use letters, numbers, hyphens, dots, spaces, or underscores only."}), 400
+
+    img_file    = request.files.get("image")
+    cloupe_file = request.files.get("cloupe")
+    if not img_file or not img_file.filename:
+        return jsonify({"error": "A tissue image is required."}), 400
+    # The browser-supplied filename is never trusted as a path (no "../").
+    img_name = secure_filename(img_file.filename)
+    img_suffix = Path(img_name).suffix.lower()
+    if not img_name or img_suffix not in _ST_IMG_EXTS:
+        return jsonify({"error": f"Unsupported image type '{img_suffix}'. Use .jpg, .tif, or .tiff."}), 400
+    if cloupe_file and cloupe_file.filename and Path(cloupe_file.filename).suffix.lower() != ".cloupe":
+        return jsonify({"error": "The cloupe field must be a .cloupe file."}), 400
+
+    exp_dir    = _DATA_ROOT / exp_name
+    images_dir = exp_dir / "Spatial" / "Images"
+    spots_dir  = exp_dir / "Spatial" / "Spots"
+    try:
+        exp_dir.resolve().relative_to(_DATA_ROOT.resolve())
+    except ValueError:
+        abort(403)
+    try:
+        images_dir.mkdir(parents=True, exist_ok=True)
+        img_file.save(str(images_dir / img_name))
+        cloupe_dest = None
+        if cloupe_file and cloupe_file.filename:
+            spots_dir.mkdir(parents=True, exist_ok=True)
+            cloupe_dest = spots_dir / "cloupe.cloupe"
+            cloupe_file.save(str(cloupe_dest))
+    except OSError as exc:
+        return jsonify({"error": f"Failed to save files: {exc}"}), 500
+
+    return jsonify({"experiment": exp_name, "image": img_name,
+                    "cloupe": "cloupe.cloupe" if cloupe_dest else None})
 
 
 @kairns.route("/api/onboarding_experiments")

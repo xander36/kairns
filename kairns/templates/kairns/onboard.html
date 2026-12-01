@@ -4,7 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kairns — Onboard Experiments</title>
-<link rel="stylesheet" href="/static/theme.css">
+<link rel="stylesheet" href="{{ base }}/static/theme.css">
+<script>const KAIRNS_BASE = {{ base|tojson }};</script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{min-height:100%;line-height:1.5;background:var(--bg);color:var(--text)}
@@ -80,7 +81,7 @@ select:disabled{opacity:.5}
 </head>
 <body>
 
-<a class="back" href="/">&#8592; All experiments</a>
+<a class="back" href="{{ base }}/">&#8592; All experiments</a>
 
 <div class="site-tag">Kairns &mdash; Data Ingest</div>
 <h1>Onboard Experiment</h1>
@@ -105,7 +106,7 @@ function _updatePreview(previewEl, path) {
   if (!path) { previewEl.classList.add('empty'); return; }
   previewEl.classList.remove('empty');
   const img = document.createElement('img');
-  img.src = '/img?path=' + encodeURIComponent(path);
+  img.src = KAIRNS_BASE + '/img?path=' + encodeURIComponent(path);
   img.alt = _filename(path);
   previewEl.appendChild(img);
 }
@@ -148,7 +149,7 @@ async function saveOne(exp, meaSel, spSel, cloupeSels, cloupeOrder, statusEl, bt
     for (const [cloupePath, sel] of cloupeSels) cloupeImages[cloupePath] = sel.value || null;
   }
   try {
-    const resp = await fetch('/api/onboard', {
+    const resp = await fetch(KAIRNS_BASE + '/api/onboard', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -163,7 +164,7 @@ async function saveOne(exp, meaSel, spSel, cloupeSels, cloupeOrder, statusEl, bt
     if (!resp.ok) throw new Error(data.error || 'Save failed');
     statusEl.textContent = 'Saved';
     statusEl.className = 'save-status ok';
-    const experiments = await (await fetch('/api/onboarding_experiments')).json();
+    const experiments = await (await fetch(KAIRNS_BASE + '/api/onboarding_experiments')).json();
     const fresh = experiments.find(e => e.name === exp.name);
     if (fresh) renderCard(fresh);
   } catch (err) {
@@ -325,7 +326,7 @@ function renderCard(exp) {
     continueRow.className = 'continue-row';
     const link = document.createElement('a');
     link.className = 'btn btn-primary';
-    link.href = '/browser/?experiment=' + encodeURIComponent(exp.name);
+    link.href = KAIRNS_BASE + '/browser/?experiment=' + encodeURIComponent(exp.name);
     link.textContent = 'Continue → Data Selection';
     continueRow.appendChild(link);
     card.appendChild(continueRow);
@@ -348,9 +349,9 @@ function renderCard(exp) {
 // user back there rather than showing an empty or ambiguous page.
 (async () => {
   const expName = new URLSearchParams(location.search).get('experiment');
-  const experiments = await fetch('/api/onboarding_experiments').then(r => r.json()).catch(() => []);
+  const experiments = await fetch(KAIRNS_BASE + '/api/onboarding_experiments').then(r => r.json()).catch(() => []);
   const exp = expName ? experiments.find(e => e.name === expName) : null;
-  if (!exp) { location.replace('/'); return; }
+  if (!exp) { location.replace(KAIRNS_BASE + '/'); return; }
   renderCard(exp);
 })();
 </script>

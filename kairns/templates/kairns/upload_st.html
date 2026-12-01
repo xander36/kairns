@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kairns — Upload Data</title>
+<link rel="stylesheet" href="{{ base }}/static/theme.css">
+<script>const KAIRNS_BASE = {{ base|tojson }};</script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{min-height:100%;line-height:1.5;background:var(--bg);color:var(--text)}
+body{
+  background-image:
+    linear-gradient(var(--line-soft) 1px,transparent 1px),
+    linear-gradient(90deg,var(--line-soft) 1px,transparent 1px);
+  background-size:32px 32px;
+  background-color:var(--bg);
+  display:flex;flex-direction:column;align-items:center;padding:60px 24px 80px;
+}
+.back{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);text-decoration:none;margin-bottom:36px;align-self:flex-start;transition:color .12s}
+.back:hover{color:var(--text)}
+.site-tag{font-size:10px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:var(--accent);margin-bottom:10px;text-align:center}
+h1{font-size:32px;font-weight:800;letter-spacing:-.03em;margin-bottom:8px;text-align:center}
+.subtitle{font-size:13px;color:var(--muted);margin-bottom:40px;text-align:center}
+.wrap{width:100%;max-width:560px}
+.form-card{background:var(--surf);border:1px solid var(--line);border-radius:var(--radius-md);padding:24px}
+label{display:block;font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--text-dim);margin:18px 0 8px}
+label:first-child{margin-top:0}
+.opt-badge{font-size:9px;font-weight:600;letter-spacing:.04em;color:var(--muted);border:1px solid var(--line);border-radius:20px;padding:1px 7px;margin-left:6px;text-transform:none}
+input[type=text]{width:100%;background:var(--surf-2);border:1px solid var(--line);border-radius:var(--radius-sm);padding:9px 12px;color:var(--text);font-size:13px;outline:none}
+input[type=text]:focus{border-color:var(--accent)}
+.drop-zone{position:relative;border:1px dashed var(--line);border-radius:var(--radius-md);background:var(--surf-2);padding:22px 16px;text-align:center;transition:border-color .12s,background .12s}
+.drop-zone.over{border-color:var(--accent);background:var(--accent-wash)}
+.drop-zone input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer}
+.drop-icon{font-size:22px;display:block;margin-bottom:6px}
+.drop-label{font-size:13px;color:var(--text-dim)}
+.drop-label strong{color:var(--accent)}
+.drop-hint{font-size:11px;color:var(--muted);margin-top:4px}
+.file-name{font-size:11px;color:var(--text-dim);margin-top:6px;min-height:1.2em;font-family:var(--font-mono)}
+.submit-row{display:flex;align-items:center;gap:12px;margin-top:22px}
+#status{font-size:12px;color:var(--muted)}
+#status.ok{color:var(--success)}
+#status.err{color:var(--error)}
+.progress-bar{height:4px;background:var(--surf-2);border-radius:2px;margin-top:14px;overflow:hidden;display:none}
+.progress-bar.show{display:block}
+.progress-fill{height:100%;width:0;background:var(--accent);transition:width .15s}
+.result-box,.err-box{display:none;margin-top:16px;padding:14px 16px;border-radius:var(--radius-md);font-size:13px;line-height:1.6}
+.result-box.show,.err-box.show{display:block}
+.result-box{background:rgba(74,222,128,.08);border:1px solid rgba(74,222,128,.3)}
+.result-box a{color:var(--accent);font-weight:600}
+.err-box{background:rgba(248,113,113,.08);border:1px solid rgba(248,113,113,.3);color:var(--error)}
+</style>
+</head>
+<body>
+
+<a class="back" href="{{ base }}/">&#8592; All experiments</a>
+
+<div class="site-tag">Kairns &mdash; Data Intake</div>
+<h1>Upload Data</h1>
+<p class="subtitle">Add a Visium spatial transcriptomics experiment &mdash; then set it up like any other experiment folder</p>
+
+<div class="wrap">
+  <form class="form-card" id="uploadForm">
+
+    <label for="expName">Experiment name</label>
+    <input type="text" id="expName" name="experiment_name" placeholder="e.g. 7-14-26_Control" autocomplete="off" required>
+
+    <label>Spatial tissue image <span class="opt-badge">required</span></label>
+    <div class="drop-zone" id="imgZone">
+      <span class="drop-icon">&#128444;</span>
+      <div class="drop-label"><strong>Choose file</strong> or drag and drop</div>
+      <div class="drop-hint">.jpg &nbsp;/&nbsp; .jpeg &nbsp;/&nbsp; .tif &nbsp;/&nbsp; .tiff</div>
+      <input type="file" id="imgFile" name="image" accept=".jpg,.jpeg,.tif,.tiff" required>
+    </div>
+    <div class="file-name" id="imgName"></div>
+
+    <label>Cloupe file <span class="opt-badge">optional</span></label>
+    <div class="drop-zone" id="cloupeZone">
+      <span class="drop-icon">&#127922;</span>
+      <div class="drop-label"><strong>Choose file</strong> or drag and drop</div>
+      <div class="drop-hint">.cloupe &mdash; 10x Visium output</div>
+      <input type="file" id="cloupeFile" name="cloupe" accept=".cloupe">
+    </div>
+    <div class="file-name" id="cloupeName"></div>
+
+    <div class="submit-row">
+      <button class="btn btn-primary" type="submit" id="submitBtn">Upload</button>
+      <span id="status"></span>
+    </div>
+
+    <div class="progress-bar" id="progressBar">
+      <div class="progress-fill" id="progressFill"></div>
+    </div>
+
+  </form>
+
+  <div class="result-box" id="resultBox"></div>
+  <div class="err-box" id="errBox"></div>
+</div>
+
+<script>
+// Drag-and-drop highlight
+document.querySelectorAll('.drop-zone').forEach(zone => {
+  const input = zone.querySelector('input[type=file]');
+  zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('over'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+  zone.addEventListener('drop', e => {
+    e.preventDefault();
+    zone.classList.remove('over');
+    if (e.dataTransfer.files.length) {
+      input.files = e.dataTransfer.files;
+      input.dispatchEvent(new Event('change'));
+    }
+  });
+});
+
+document.getElementById('imgFile').addEventListener('change', function() {
+  document.getElementById('imgName').textContent = this.files[0]?.name || '';
+});
+document.getElementById('cloupeFile').addEventListener('change', function() {
+  document.getElementById('cloupeName').textContent = this.files[0]?.name || '';
+});
+
+function _esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+document.getElementById('uploadForm').addEventListener('submit', async function(e) {
+  e.preventDefault();
+
+  const btn    = document.getElementById('submitBtn');
+  const status = document.getElementById('status');
+  const bar    = document.getElementById('progressBar');
+  const fill   = document.getElementById('progressFill');
+  const result = document.getElementById('resultBox');
+  const errBox = document.getElementById('errBox');
+
+  result.classList.remove('show');
+  errBox.classList.remove('show');
+  status.className = '';
+
+  const expName = document.getElementById('expName').value.trim();
+  if (!expName) { status.textContent = 'Enter an experiment name.'; status.className='err'; return; }
+
+  const imgFile    = document.getElementById('imgFile').files[0];
+  const cloupeFile = document.getElementById('cloupeFile').files[0];
+  if (!imgFile) { status.textContent = 'Select a tissue image.'; status.className='err'; return; }
+
+  const fd = new FormData();
+  fd.append('experiment_name', expName);
+  fd.append('image', imgFile);
+  if (cloupeFile) fd.append('cloupe', cloupeFile);
+
+  btn.disabled = true;
+  bar.classList.add('show');
+  fill.style.width = '0%';
+  status.textContent = 'Uploading…';
+  status.className = '';
+
+  try {
+    const data = await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', KAIRNS_BASE + '/upload/st/');
+      xhr.upload.onprogress = ev => {
+        if (ev.lengthComputable) fill.style.width = (ev.loaded / ev.total * 95) + '%';
+      };
+      xhr.onload = () => {
+        fill.style.width = '100%';
+        if (xhr.status === 200) {
+          try { resolve(JSON.parse(xhr.responseText)); }
+          catch { reject(new Error('Invalid server response')); }
+        } else {
+          let msg = 'Upload failed';
+          try { msg = JSON.parse(xhr.responseText).error || msg; } catch {}
+          reject(new Error(msg));
+        }
+      };
+      xhr.onerror = () => reject(new Error('Network error'));
+      xhr.send(fd);
+    });
+    status.textContent = 'Done!';
+    status.className = 'ok';
+    // A new experiment folder still needs its reference images confirmed
+    // (onboarding) before the wizard lists it — send the user straight there.
+    result.innerHTML =
+      `<strong>${_esc(data.experiment)}</strong> saved.<br>` +
+      (data.cloupe ? `Cloupe: ${_esc(data.cloupe)}<br>` : '') +
+      `Image: ${_esc(data.image)}<br><br>` +
+      `<a href="${KAIRNS_BASE}/onboard/?experiment=${encodeURIComponent(data.experiment)}">Set up ${_esc(data.experiment)} &rarr;</a>`;
+    result.classList.add('show');
+    document.getElementById('uploadForm').reset();
+    document.getElementById('imgName').textContent = '';
+    document.getElementById('cloupeName').textContent = '';
+  } catch (err) {
+    status.textContent = err.message;
+    status.className = 'err';
+    errBox.textContent = err.message;
+    errBox.classList.add('show');
+  } finally {
+    btn.disabled = false;
+    setTimeout(() => bar.classList.remove('show'), 1000);
+  }
+});
+</script>
+</body>
+</html>

@@ -2,6 +2,11 @@
 //  Shared utilities
 // ═══════════════════════════════════════════════════════════════
 
+// KAIRNS_BASE (set by browser.html, like SERVER_VERSION) is where the app is
+// mounted: '' when it runs as the desktop app at the site root, e.g. '/kairns'
+// when a website hosts it under a prefix. Every URL below starts with it, so
+// the same file serves both without any rewriting.
+
 // Explore-view markup appears later in the document (after this <script> block),
 // so DOM lookups for its elements must wait until parsing completes.
 function _onExploreDomReady(fn) {
@@ -46,7 +51,7 @@ function _sliceFlipY(k)   { return k === 0 ? wizardState.spatialFlipY : !!wizard
 function _sliceRotation(k) { return k === 0 ? wizardState.spatialRotation : (wizardState.sliceRotation[k] || 0); }
 
 function _imgUrl(path, rotation, flipX, flipY) {
-  return '/img?path=' + encodeURIComponent(path) +
+  return KAIRNS_BASE + '/img?path=' + encodeURIComponent(path) +
     '&rotation=' + (rotation || 0) + '&flip_x=' + (flipX ? '1' : '0') + '&flip_y=' + (flipY ? '1' : '0');
 }
 
@@ -432,7 +437,7 @@ function useManualAlign() {
   btn.disabled = true;
   if (continueBtn) continueBtn.disabled = true;  // don't let Continue fire on a stale alignMethod mid-save
 
-  fetch('/api/manual_alignment', {
+  fetch(KAIRNS_BASE + '/api/manual_alignment', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -685,7 +690,7 @@ async function startPipelineStep() {
   const params = new URLSearchParams(paramsObj);
 
   try {
-    const resp    = await fetch('/pipeline_stream?' + params.toString());
+    const resp    = await fetch(KAIRNS_BASE + '/pipeline_stream?' + params.toString());
     const reader  = resp.body.getReader();
     const decoder = new TextDecoder();
     let buf  = '';
@@ -770,9 +775,9 @@ function goBackFromPipeline() {
 function refreshSelectPhotos() {
   const meaImg = document.getElementById('select-mea-img');
   const spImg  = document.getElementById('select-spatial-img');
-  if (wizardState.meaPath) meaImg.src = '/img?path=' + encodeURIComponent(wizardState.meaPath);
+  if (wizardState.meaPath) meaImg.src = KAIRNS_BASE + '/img?path=' + encodeURIComponent(wizardState.meaPath);
   else meaImg.removeAttribute('src');
-  if (wizardState.spatialPath) spImg.src = '/img?path=' + encodeURIComponent(wizardState.spatialPath);
+  if (wizardState.spatialPath) spImg.src = KAIRNS_BASE + '/img?path=' + encodeURIComponent(wizardState.spatialPath);
   else spImg.removeAttribute('src');
   _applyFlipPreview(meaImg, wizardState.meaRotation, wizardState.meaFlipX, wizardState.meaFlipY);
   _applyFlipPreview(spImg,  wizardState.spatialRotation, wizardState.spatialFlipX, wizardState.spatialFlipY);
@@ -1015,7 +1020,7 @@ function saveMeaEditedImage() {
     })),
   };
 
-  fetch('/api/save_edited_image', {
+  fetch(KAIRNS_BASE + '/api/save_edited_image', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -1059,7 +1064,7 @@ let _experiments = [];
 let _step1ListenersAttached = false;
 
 async function loadExperiments() {
-  _experiments = await fetch('/api/experiments').then(r => r.json());
+  _experiments = await fetch(KAIRNS_BASE + '/api/experiments').then(r => r.json());
 
   const meaSel = document.getElementById('mea-img-select');
   const spSel  = document.getElementById('spatial-img-select');
@@ -1261,14 +1266,14 @@ function _buildSliceCard(k, cloupePath) {
   flipRow.appendChild(rotBtn);
   card.appendChild(flipRow);
 
-  fetch('/api/cloupe_image?path=' + encodeURIComponent(cloupePath))
+  fetch(KAIRNS_BASE + '/api/cloupe_image?path=' + encodeURIComponent(cloupePath))
     .then(r => r.json())
     .then(data => {
       sel.innerHTML = '';
       const opt = document.createElement('option');
       if (data.image) {
         opt.textContent = data.image.split('/').pop();
-        img.src = '/img?path=' + encodeURIComponent(data.image);
+        img.src = KAIRNS_BASE + '/img?path=' + encodeURIComponent(data.image);
         _applyFlipPreview(img, _sliceRotation(k), _sliceFlipX(k), _sliceFlipY(k));
       } else {
         opt.textContent = '(no reference image found)';
@@ -1335,7 +1340,7 @@ function _moveSlice(oldPos, newPos) {
 // effort/fire-and-forget — same tolerance for a failed write as the rest of
 // this page's non-blocking background fetches (e.g. _setupSliceCardsUI).
 function _persistSliceOrder() {
-  fetch('/api/cloupe_order', {
+  fetch(KAIRNS_BASE + '/api/cloupe_order', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ experiment: wizardState.expName, cloupe_order: wizardState.cloupeList }),
   }).catch(() => {});
@@ -1365,7 +1370,7 @@ function _refreshAnchorCard() {
   } else {
     posRow.style.display = 'none';
   }
-  fetch('/api/cloupe_image?path=' + encodeURIComponent(wizardState.cloupeList[0]))
+  fetch(KAIRNS_BASE + '/api/cloupe_image?path=' + encodeURIComponent(wizardState.cloupeList[0]))
     .then(r => r.json())
     .then(data => {
       if (!data.image) return;
@@ -1397,7 +1402,7 @@ function _setupSliceCardsUI() {
   _populatePositionSelect(document.getElementById('spatial-pos-select'), 0);
   document.getElementById('spatial-pos-select').onchange = (e) =>
     _onSlicePositionChange(0, parseInt(e.target.value, 10));
-  fetch('/api/cloupe_image?path=' + encodeURIComponent(wizardState.cloupeList[0]))
+  fetch(KAIRNS_BASE + '/api/cloupe_image?path=' + encodeURIComponent(wizardState.cloupeList[0]))
     .then(r => r.json())
     .then(data => {
       if (!data.image) return;
@@ -1533,7 +1538,7 @@ function startReviewStep() {
       photosEl.insertBefore(card, meaCard);
 
       const kk = k;  // capture per-iteration value for the closure below
-      fetch('/api/cloupe_image?path=' + encodeURIComponent(wizardState.cloupeList[kk]))
+      fetch(KAIRNS_BASE + '/api/cloupe_image?path=' + encodeURIComponent(wizardState.cloupeList[kk]))
         .then(r => r.json())
         .then(data => {
           if (data.image) img.src = _imgUrl(data.image, _sliceRotation(kk), _sliceFlipX(kk), _sliceFlipY(kk));
@@ -1694,7 +1699,7 @@ async function startCloupeAlign() {
     const entries = cloupes.map((path, k) => ({
       path, rotation: _sliceRotation(k), flip_x: _sliceFlipX(k), flip_y: _sliceFlipY(k),
     }));
-    const resp = await fetch('/api/cloupe_align_stream', {
+    const resp = await fetch(KAIRNS_BASE + '/api/cloupe_align_stream', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ entries }),
     });
@@ -1756,7 +1761,7 @@ async function confirmCloupeAlign() {
     const entries = cloupes.map((path, k) => ({
       path, rotation: _sliceRotation(k), flip_x: _sliceFlipX(k), flip_y: _sliceFlipY(k),
     }));
-    const data = await fetch('/api/cloupe_merge_spots', {
+    const data = await fetch(KAIRNS_BASE + '/api/cloupe_merge_spots', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ entries }),
     }).then(r => r.json());
@@ -1808,7 +1813,7 @@ async function declineCloupeAlign() {
   // the chosen capture (same fuzzy stem-match the merged path uses server-side)
   // rather than leaving whatever the Step 1 dropdown happened to have picked.
   try {
-    const data = await fetch('/api/cloupe_image?path=' + encodeURIComponent(chosen)).then(r => r.json());
+    const data = await fetch(KAIRNS_BASE + '/api/cloupe_image?path=' + encodeURIComponent(chosen)).then(r => r.json());
     if (data.image) {
       wizardState.spatialPath = data.image;
       wizardState.spatialFlipX = wizardState.spatialFlipY = false;
@@ -2101,7 +2106,7 @@ async function loadExploreBrw(brwPath) {
   sizeExpCanvas();
 
   try {
-    const data = await fetch('/api/brw_summary?path=' + encodeURIComponent(brwPath)).then(r => r.json());
+    const data = await fetch(KAIRNS_BASE + '/api/brw_summary?path=' + encodeURIComponent(brwPath)).then(r => r.json());
     expElecs    = data.channels;
     expDuration = data.duration_sec;
     // 97th-percentile (not raw max) of full-recording RMS — a single shorted/
@@ -2132,7 +2137,7 @@ async function loadExploreBrw(brwPath) {
       const flipQs = `&mea_rotation=${wizardState.meaRotation}&mea_flip_x=${wizardState.meaFlipX?'1':'0'}&mea_flip_y=${wizardState.meaFlipY?'1':'0'}` +
                      `&spatial_rotation=${wizardState.spatialRotation}&spatial_flip_x=${wizardState.spatialFlipX?'1':'0'}&spatial_flip_y=${wizardState.spatialFlipY?'1':'0'}` +
                      `&align_method=${wizardState.alignMethod}${_manualAlignQs()}`;
-      fetch(`/api/electrode_spatial_coords?mea=${encodeURIComponent(meaPath)}&spatial=${encodeURIComponent(spatPath)}&brw=${encodeURIComponent(brwPath)}${flipQs}`)
+      fetch(`${KAIRNS_BASE}/api/electrode_spatial_coords?mea=${encodeURIComponent(meaPath)}&spatial=${encodeURIComponent(spatPath)}&brw=${encodeURIComponent(brwPath)}${flipQs}`)
         .then(r => r.json())
         .then(d => {
           expElecSp   = d.electrodes;
@@ -2377,7 +2382,7 @@ async function loadAndDrawTrace(chIdx, tStart) {
   if (!expBrwPath) return;
   try {
     const data = await fetch(
-      `/api/brw_trace?path=${encodeURIComponent(expBrwPath)}&ch=${chIdx}&t=${tStart}&dur=10`
+      `${KAIRNS_BASE}/api/brw_trace?path=${encodeURIComponent(expBrwPath)}&ch=${chIdx}&t=${tStart}&dur=10`
     ).then(r => r.json());
     drawTraceChart(data);
   } catch (err) { console.error(err); }
@@ -2459,7 +2464,7 @@ function fetchWindowRms(t) {
   if (!expBrwPath) return;
   clearTimeout(_winRmsTimer);
   _winRmsTimer = setTimeout(() => {
-    fetch(`/api/brw_window_rms?path=${encodeURIComponent(expBrwPath)}&t=${t}&window=2`)
+    fetch(`${KAIRNS_BASE}/api/brw_window_rms?path=${encodeURIComponent(expBrwPath)}&t=${t}&window=2`)
       .then(r => r.json())
       .then(d => {
         expWindowRms = d.rms_uv;
@@ -2528,7 +2533,7 @@ async function loadExploreSpots(cloupePath) {
     if (wizardState.crossCloupeMode === 'merged') {
       // Prefer the already-fetched merge result from confirmCloupeAlign() —
       // refetch only if it's missing (e.g. the wizard state survived a reload).
-      data = _mergedCloupeSpotsCache || await fetch('/api/cloupe_merge_spots', {
+      data = _mergedCloupeSpotsCache || await fetch(KAIRNS_BASE + '/api/cloupe_merge_spots', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entries: wizardState.cloupePaths.map((path, k) => ({
           path, rotation: _sliceRotation(k), flip_x: _sliceFlipX(k), flip_y: _sliceFlipY(k),
@@ -2547,7 +2552,7 @@ async function loadExploreSpots(cloupePath) {
       document.getElementById('exp-spot-detail').textContent =
         `${_visibleSpotCount()} spots — ${data.fits.length + 1} slices aligned (min fit ${(Math.min(...data.fits) * 100).toFixed(0)}%) · ${totalGenes} genes total, no clustering`;
     } else {
-      data = await fetch('/api/cloupe_spots?path=' + encodeURIComponent(cloupePath) +
+      data = await fetch(KAIRNS_BASE + '/api/cloupe_spots?path=' + encodeURIComponent(cloupePath) +
                           '&rotation=' + wizardState.spatialRotation).then(r => r.json());
       expSpots         = data.spots;
       expClusterColors = data.cluster_colors;
@@ -3176,10 +3181,10 @@ async function loadAlignmentReport() {
   const body = document.getElementById('report-panel-body');
   const csvLink = document.getElementById('report-csv-link');
   if (!wizardState.expName) { body.innerHTML = '<div class="report-empty">No experiment selected.</div>'; return; }
-  csvLink.href = '/api/alignment_report/' + encodeURIComponent(wizardState.expName) + '/csv';
+  csvLink.href = KAIRNS_BASE + '/api/alignment_report/' + encodeURIComponent(wizardState.expName) + '/csv';
   body.textContent = 'Loading…';
   try {
-    const report = await fetch('/api/alignment_report/' + encodeURIComponent(wizardState.expName)).then(r => r.json());
+    const report = await fetch(KAIRNS_BASE + '/api/alignment_report/' + encodeURIComponent(wizardState.expName)).then(r => r.json());
     const rows = [];
     if (report.mea_to_spatial && !report.mea_to_spatial.error) {
       const m = report.mea_to_spatial;
@@ -3208,7 +3213,7 @@ async function loadBgImageList() {
   sel.innerHTML = '<option value="">None</option>';
   if (!wizardState.expName) return;
   try {
-    const files = await fetch('/api/experiment_images?exp=' + encodeURIComponent(wizardState.expName))
+    const files = await fetch(KAIRNS_BASE + '/api/experiment_images?exp=' + encodeURIComponent(wizardState.expName))
       .then(r => r.json());
     files.forEach(p => {
       const o = document.createElement('option');
@@ -3236,7 +3241,7 @@ function onBgImgSelect() {
     renderProjectedCanvas();
     scheduleAutosave('explore');
   };
-  img.src = '/img?path=' + encodeURIComponent(path);
+  img.src = KAIRNS_BASE + '/img?path=' + encodeURIComponent(path);
 }
 
 function onBgTransformChange() {
@@ -3651,7 +3656,7 @@ function fetchLassoRegionComparison(aKey, bKey, opts) {
       : expCloupePath;
     const aIdxs = regionA.spots.map(i => expSpots[i].src_idx ?? i);
     const bIdxs = regionB.spots.map(i => expSpots[i].src_idx ?? i);
-    _postJson('/api/cloupe_gene_compare', { path, uni: aIdxs.join(','), loc: bIdxs.join(','), n: 12 })
+    _postJson(KAIRNS_BASE + '/api/cloupe_gene_compare', { path, uni: aIdxs.join(','), loc: bIdxs.join(','), n: 12 })
       .then(d => { _lassoSetLoading(false); drawLassoCompareChart(d, { canvasId, statusId, aLabel, bLabel, aColor, bColor }); })
       .catch(() => { _lassoSetLoading(false); statusEl.textContent = 'error'; });
   }, 0));
@@ -3692,7 +3697,7 @@ function fetchLassoABComparison() {
   const counts = expLassoChainSpotsBySlice.map(s => (s || []).length);
   _lassoSetLoading(true, `Comparing ${counts.join('/')} spots across ${counts.length} slices…`);
   requestAnimationFrame(() => setTimeout(() => {
-    _postJson('/api/cloupe_gene_compare_multi', { sources: _lassoChainSources(), n: 12 })
+    _postJson(KAIRNS_BASE + '/api/cloupe_gene_compare_multi', { sources: _lassoChainSources(), n: 12 })
       .then(d => {
         _lassoSetLoading(false);
         drawLassoCompareChartMulti(d, { canvasId: 'lasso-ab-gene-chart', statusId: 'lasso-ab-gene-status' });
@@ -3724,7 +3729,7 @@ function fetchLassoZoneComparison() {
 // CSV as a Blob, then trigger a save via an object URL rather than
 // navigating an <a href> to the endpoint directly (which would have to be a
 // GET to work as a plain link).
-function _downloadCsvViaPost(body, filename, url = '/api/cloupe_gene_compare_csv') {
+function _downloadCsvViaPost(body, filename, url = KAIRNS_BASE + '/api/cloupe_gene_compare_csv') {
   fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -3769,7 +3774,7 @@ function downloadLassoABCsv() {
   _downloadCsvViaPost(
     { sources: _lassoChainSources(), labels },
     'kairns_slice_comparison.csv',
-    '/api/cloupe_gene_compare_multi_csv');
+    KAIRNS_BASE + '/api/cloupe_gene_compare_multi_csv');
 }
 
 function downloadLassoZoneCsv() {
@@ -3864,7 +3869,7 @@ function _flushAutosave() {
   if (!wizardState.expName || !_autosaveStage) return Promise.resolve();
   const stage = _autosaveStage;
   _autosaveStage = null;
-  return fetch('/api/session/' + encodeURIComponent(wizardState.expName), {
+  return fetch(KAIRNS_BASE + '/api/session/' + encodeURIComponent(wizardState.expName), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...serializeSessionState(), stage }),
@@ -3887,7 +3892,7 @@ async function saveAndExit() {
   const stage = document.getElementById('explore-view').classList.contains('active') ? 'explore' : 'select';
   scheduleAutosave(stage);
   await _flushAutosave();
-  location.href = '/';
+  location.href = KAIRNS_BASE + '/';
 }
 
 function downloadSessionState() {
@@ -4079,7 +4084,7 @@ function _finishSessionRestore(saved) {
     manualAlign.canvasTx = ma.canvasTx; manualAlign.canvasTy = ma.canvasTy;
     const flipQs = `&mea_rotation=${wizardState.meaRotation}&mea_flip_x=${wizardState.meaFlipX?'1':'0'}&mea_flip_y=${wizardState.meaFlipY?'1':'0'}` +
                    `&spatial_rotation=${wizardState.spatialRotation}&spatial_flip_x=${wizardState.spatialFlipX?'1':'0'}&spatial_flip_y=${wizardState.spatialFlipY?'1':'0'}`;
-    fetch(`/api/electrode_spatial_coords?mea=${encodeURIComponent(wizardState.meaPath)}` +
+    fetch(`${KAIRNS_BASE}/api/electrode_spatial_coords?mea=${encodeURIComponent(wizardState.meaPath)}` +
           `&spatial=${encodeURIComponent(wizardState.spatialPath)}` +
           `&brw=${encodeURIComponent(wizardState.brwPath || '')}${flipQs}&align_method=manual${_manualAlignQs()}`)
       .then(r => r.json())
@@ -4099,7 +4104,7 @@ function _restoreAlignmentAnimation(saved) {
     ? `&align_method=manual&manual_angle=${saved.manualAlign.angle}&manual_scale_t1=${saved.manualAlign.scaleT1}` +
       `&manual_canvas_tx=${saved.manualAlign.canvasTx}&manual_canvas_ty=${saved.manualAlign.canvasTy}`
     : `&align_method=${wizardState.alignMethod || 'snug'}`;
-  fetch(`/api/alignment_animation?mea=${encodeURIComponent(wizardState.meaPath)}` +
+  fetch(`${KAIRNS_BASE}/api/alignment_animation?mea=${encodeURIComponent(wizardState.meaPath)}` +
         `&spatial=${encodeURIComponent(wizardState.spatialPath)}${flipQs}${methodQs}`)
     .then(r => r.json())
     .then(d => {
@@ -4139,7 +4144,7 @@ function _restoreBackgroundImage(bg) {
     expBgNaturalH = img.naturalHeight;
     renderProjectedCanvas();
   };
-  img.src = '/img?path=' + encodeURIComponent(expBgSrc);
+  img.src = KAIRNS_BASE + '/img?path=' + encodeURIComponent(expBgSrc);
 
   const deadline = Date.now() + 5000;
   (function syncPicker() {
@@ -4382,7 +4387,7 @@ async function loadAndDrawGeneExpr(spotIdx) {
   const localIdx = s.src_idx ?? spotIdx;   // merged-array index vs. this cloupe's own local index
   try {
     const data = await fetch(
-      `/api/cloupe_gene_expr?path=${encodeURIComponent(path)}&spot=${localIdx}&n=15`
+      `${KAIRNS_BASE}/api/cloupe_gene_expr?path=${encodeURIComponent(path)}&spot=${localIdx}&n=15`
     ).then(r => r.json());
     drawGeneChart(data);
   } catch (err) { console.error(err); }
@@ -4456,11 +4461,11 @@ async function _initFromQueryParams() {
   const params = new URLSearchParams(location.search);
   const expName = params.get('experiment');
   if (!expName || !_experiments.some(e => e.name === expName)) {
-    location.replace('/');
+    location.replace(KAIRNS_BASE + '/');
     return;
   }
   if (params.get('resume') === '1') {
-    const saved = await fetch('/api/session/' + encodeURIComponent(expName))
+    const saved = await fetch(KAIRNS_BASE + '/api/session/' + encodeURIComponent(expName))
       .then(r => r.ok ? r.json() : null)
       .catch(() => null);
     if (saved && saved.stage === 'explore') { restoreSessionState(saved); return; }

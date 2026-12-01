@@ -73,6 +73,31 @@ Other env vars: `KAIRNS_PORT` (fixed port instead of an auto-picked free
 one), `KAIRNS_NO_BROWSER=1` (run headless — plain HTTP, no window — for a
 remote/headless machine or for debugging with a real browser's devtools).
 
+## Hosting on a website (same code)
+
+The `kairns` package is a Flask blueprint that works at any mount point, so a
+website can serve this very program — no copy to keep in sync. Every page and
+API URL is built from the mount point (`KAIRNS_BASE` in the JS, `{{ base }}` in
+the templates), and the templates live under `templates/kairns/` so they can't
+collide with the host site's own. To mount it:
+
+```python
+import os, sys
+os.environ.setdefault("KAIRNS_DATA_ROOT", "/path/to/site/data")  # the site's experiment folders
+os.environ.setdefault("KAIRNS_HOSTED", "1")      # fixed data folder: no Data Directory picker, server paths never shown
+os.environ.setdefault("KAIRNS_HOME_URL", "/")    # optional "back to the site" link on the landing page
+os.environ.setdefault("KAIRNS_HOME_LABEL", "My Site")
+sys.path.insert(0, "/path/to/this/repo")
+from kairns.routes import kairns
+app.register_blueprint(kairns, url_prefix="/kairns")
+```
+
+Set the env vars before the import (`routes.py` reads them at import time).
+Remote ARC mounts it this way at `/kairns` (`routes/kairns.py` there). The
+landing page's **Upload data** page (`/upload/st/`) works in both modes; it's
+how visitors to a hosted copy add an experiment, which then needs setting up
+on the onboarding page like any other.
+
 ## Building the standalone executable (optional, experimental)
 
 ```bash
@@ -113,8 +138,8 @@ kairns/
   tissue_mask.py    Tissue segmentation + MEA<->Spatial alignment
   mea_reader.py     3Brain .brw reader (electrode positions, RMS, traces)
   cloupe_reader.py  10x Visium .cloupe reader (spot coords, clusters, gene expression)
-  static/           Wizard SPA: browser.html / browser.css / browser.js
-  templates/        Landing page + onboarding page
+  static/           Wizard SPA: browser.html / browser.css / browser.js, shared theme.css
+  templates/kairns/ Landing, onboarding and upload pages
 kairns.spec         PyInstaller build spec
 ```
 
@@ -123,7 +148,10 @@ kairns.spec         PyInstaller build spec
 All file paths in API requests are resolved and checked to be descendants of
 `KAIRNS_DATA_ROOT` before being opened — path traversal attempts return
 HTTP 403. This app binds to `127.0.0.1` only and is intended for local,
-single-user use; it is not hardened for exposure on a network.
+single-user use; it is not hardened for exposure on a network. A website that
+hosts it is responsible for access control, and should note that saved
+sessions and onboarding choices are stored per experiment, not per visitor —
+everyone using a hosted copy shares them.
 
 ---
 

@@ -4020,10 +4020,29 @@ function restoreSessionState(saved) {
 
   startExploreStep();
 
+  // The saved view settings (Z-slice, outlines, zoom/pan, background, lasso)
+  // can only be applied once startExploreStep()'s data has loaded, and
+  // applying them overwrites the controls — so anything changed in the
+  // meantime would be silently undone. Cover the view until then.
+  _setRestoring(true);
   _pollUntilReady(
     () => expSpots !== null && (!wizardState.meaPath || expElecSp !== null),
     () => _finishSessionRestore(saved),
   );
+}
+
+function _setRestoring(on) {
+  const view = document.getElementById('explore-view');
+  let cover = document.getElementById('exp-restoring');
+  if (on && !cover) {
+    cover = document.createElement('div');
+    cover.id = 'exp-restoring';
+    cover.innerHTML = '<div class="exp-restoring-msg"><span class="exp-restoring-spin"></span>Restoring session…</div>';
+    view.appendChild(cover);
+  } else if (!on && cover) {
+    cover.remove();
+  }
+  view.classList.toggle('restoring', on);
 }
 
 // Resume progress that never reached Explore (saved with stage:'select') —
@@ -4126,6 +4145,9 @@ function _finishSessionRestore(saved) {
     renderSpatialCanvas();
     showLassoToast('Session restored');
   };
+  const finish = () => {
+    try { afterAlign(); } finally { _setRestoring(false); }
+  };
 
   // Explore's small "MEA -> Spatial Alignment" preview panel is normally
   // populated by initManualAlign() during the Step 2 pipeline stream — a
@@ -4154,10 +4176,10 @@ function _finishSessionRestore(saved) {
           `&spatial=${encodeURIComponent(wizardState.spatialPath)}` +
           `&brw=${encodeURIComponent(wizardState.brwPath || '')}${flipQs}&align_method=manual${_manualAlignQs()}`)
       .then(r => r.json())
-      .then(d => { expElecSp = d.electrodes; expOutlines = d.outlines || null; afterAlign(); })
-      .catch(afterAlign);
+      .then(d => { expElecSp = d.electrodes; expOutlines = d.outlines || null; finish(); })
+      .catch(finish);
   } else {
-    afterAlign();
+    finish();
   }
 }
 

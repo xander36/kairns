@@ -324,6 +324,23 @@ input[type=range] { accent-color: var(--accent); cursor: pointer; }
   overflow: hidden;
 }
 #explore-view.active { display: flex; }
+#explore-view.restoring { position: relative; }
+#exp-restoring {
+  position: absolute; inset: 0; z-index: 50; cursor: progress;
+  display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+}
+.exp-restoring-msg {
+  display: flex; align-items: center; gap: 10px; padding: 10px 16px;
+  background: var(--surf); border: 1px solid var(--line); border-radius: 8px;
+  font-size: .85rem; color: var(--text);
+}
+.exp-restoring-spin {
+  width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid var(--line); border-top-color: var(--accent);
+  animation: exp-spin .8s linear infinite;
+}
+@keyframes exp-spin { to { transform: rotate(360deg); } }
 .exp-topbar {
   flex-shrink: 0; height: 42px;
   display: flex; align-items: center; gap: 12px;
